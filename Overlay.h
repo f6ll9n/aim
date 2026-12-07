@@ -13,10 +13,7 @@
 
 // ============================================================================
 //  Overlay — прозрачное аппаратное окно поверх игры (Direct2D + DirectComposition).
-//
-//  Работает на GPU без CPU-копирования и без GDI UpdateLayeredWindow:
-//  WS_EX_NOREDIRECTIONBITMAP + FLIP_SEQUENTIAL + DXGI_ALPHA_MODE_PREMULTIPLIED.
-//  Окно не перехватывает ввод (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | HTTRANSPARENT).
+//  Стилистика: OCULUS // NEURAL TARGETING (Gothic Crimson-Monochrome).
 // ============================================================================
 class Overlay
 {
@@ -33,7 +30,9 @@ public:
     void DrawRect(int x, int y, int w, int h, COLORREF color, int thickness = 2, uint8_t alpha = 255);
     void DrawFilledRect(int x, int y, int w, int h, COLORREF color, uint8_t alpha = 255);
     void DrawLine(int x1, int y1, int x2, int y2, COLORREF color, int thickness = 1, uint8_t alpha = 255);
-    void DrawText(int x, int y, const wchar_t* text, int height, COLORREF color, bool bold = true, uint8_t alpha = 255);
+    void DrawCornerBox(int x, int y, int w, int h, int cornerLen, COLORREF color, int thickness = 2, uint8_t alpha = 255, bool shadow = true);
+    void DrawDiamond(int cx, int cy, int radius, COLORREF color, bool filled = true, int thickness = 1, uint8_t alpha = 255);
+    void DrawText(int x, int y, const wchar_t* text, int height, COLORREF color, bool bold = true, uint8_t alpha = 255, bool mono = true);
 
     HINSTANCE Instance() const noexcept { return m_hInst; }
     HWND Handle()   const noexcept { return m_hwnd; }
@@ -63,6 +62,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat>      m_textFormat;
     int                                            m_txtH    = 0;
     bool                                           m_txtBold = false;
+    bool                                           m_txtMono = true;
 
     Microsoft::WRL::ComPtr<IDCompositionDevice>    m_dcompDevice;
     Microsoft::WRL::ComPtr<IDCompositionTarget>    m_dcompTarget;

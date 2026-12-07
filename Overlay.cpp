@@ -1,5 +1,6 @@
 #include "Overlay.h"
 
+#include <algorithm>
 #include <cwchar>
 
 using Microsoft::WRL::ComPtr;
@@ -250,33 +251,108 @@ void Overlay::DrawLine(int x1, int y1, int x2, int y2, COLORREF color, int thick
         m_brush.Get(), t);
 }
 
-void Overlay::DrawText(int x, int y, const wchar_t* text, int height, COLORREF color, bool bold, uint8_t alpha)
+void Overlay::DrawCornerBox(int x, int y, int w, int h, int cornerLen, COLORREF color, int thickness, uint8_t alpha, bool shadow)
+{
+    if (!m_d2dCtx || w <= 2 || h <= 2) return;
+    int clX = std::clamp(cornerLen, 2, w / 2);
+    int clY = std::clamp(cornerLen, 2, h / 2);
+    int x2  = x + w;
+    int y2  = y + h;
+
+    auto strokeCorners = [&](COLORREF c, int th, uint8_t a)
+    {
+        // Верх-лево
+        DrawLine(x, y, x + clX, y, c, th, a);
+        DrawLine(x, y, x, y + clY, c, th, a);
+        // Верх-право
+        DrawLine(x2 - clX, y, x2, y, c, th, a);
+        DrawLine(x2, y, x2, y + clY, c, th, a);
+        // Низ-лево
+        DrawLine(x, y2 - clY, x, y2, c, th, a);
+        DrawLine(x, y2, x + clX, y2, c, th, a);
+        // Низ-право
+        DrawLine(x2 - clX, y2, x2, y2, c, th, a);
+        DrawLine(x2, y2 - clY, x2, y2, c, th, a);
+    };
+
+    if (shadow)
+        strokeCorners(RGB(0, 0, 0), thickness + 2, static_cast<uint8_t>((alpha * 185) / 255));
+    strokeCorners(color, thickness, alpha);
+}
+
+void Overlay::DrawDiamond(int cx, int cy, int radius, COLORREF color, bool filled, int thickness, uint8_t alpha)
+{
+    if (!m_d2dCtx || !m_d2dFactory || radius <= 0) return;
+
+    const float fx = static_cast<float>(cx);
+    const float fy = static_cast<float>(cy);
+    const float fr = static_cast<float>(radius);
+
+    ComPtr<ID2D1PathGeometry> path;
+    if (FAILED(m_d2dFactory->CreatePathGeometry(&path)))
+        return;
+
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(path->Open(&sink)))
+        return;
+
+    sink->BeginFigure(D2D1_POINT_2F{ fx, fy - fr }, filled ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddLine(D2D1_POINT_2F{ fx + fr, fy });
+    sink->AddLine(D2D1_POINT_2F{ fx, fy + fr });
+    sink->AddLine(D2D1_POINT_2F{ fx - fr, fy });
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+
+    m_brush->SetColor(ToD2D(color, alpha));
+    if (filled)
+        m_d2dCtx->FillGeometry(path.Get(), m_brush.Get());
+    else
+        m_d2dCtx->DrawGeometry(path.Get(), m_brush.Get(), static_cast<float>(std::max(1, thickness)));
+}
+
+void Overlay::DrawText(int x, int y, const wchar_t* text, int height, COLORREF color, bool bold, uint8_t alpha, bool mono)
 {
     if (!m_d2dCtx || !m_dwrite || !text) return;
 
-    if (!m_textFormat || m_txtH != height || m_txtBold != bold)
+    if (!m_textFormat || m_txtH != height || m_txtBold != bold || m_txtMono != mono)
     {
         m_textFormat.Reset();
         m_dwrite->CreateTextFormat(
-            L"Segoe UI",
+            mono ? L"Consolas" : L"Segoe UI",
             nullptr,
             bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
-            static_cast<float>(height) * 0.90f,
+            static_cast<float>(height) * (mono ? 0.86f : 0.90f),
             L"",
             &m_textFormat);
         m_txtH    = height;
         m_txtBold = bold;
+        m_txtMono = mono;
     }
     if (!m_textFormat) return;
 
-    m_brush->SetColor(ToD2D(color, alpha));
+    const size_t len = wcslen(text);
+    // Тонкая чёрная тень 1px для идеальной читаемости на светлых картах в стиле OCULUS
+    m_brush->SetColor(ToD2D(RGB(0, 0, 0), static_cast<uint8_t>((alpha * 200) / 255)));
 #pragma push_macro("DrawText")
 #undef DrawText
     m_d2dCtx->DrawText(
         text,
-        static_cast<UINT32>(wcslen(text)),
+        static_cast<UINT32>(len),
+        m_textFormat.Get(),
+        D2D1_RECT_F{
+            static_cast<float>(x + 1),
+            static_cast<float>(y + 1),
+            static_cast<float>(m_width),
+            static_cast<float>(m_height)
+        },
+        m_brush.Get());
+
+    m_brush->SetColor(ToD2D(color, alpha));
+    m_d2dCtx->DrawText(
+        text,
+        static_cast<UINT32>(len),
         m_textFormat.Get(),
         D2D1_RECT_F{
             static_cast<float>(x),

@@ -27,6 +27,7 @@ if(OpenCV_FOUND)
 
     add_executable(capture_demo
         main.cpp
+        Loader.cpp Loader.h oculus_eye.hpp
         Overlay.cpp Overlay.h
         YoloDetector.cpp YoloDetector.h
         Menu.cpp Menu.h Settings.h

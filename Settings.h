@@ -9,11 +9,12 @@ struct AimSettings
 {
     // --- наведение ---
     bool  aimEnabled  = true;   // общий тумблер наведения
+    bool  alwaysOn    = false;  // постоянная автонаводка без удержания кнопки (тумблер)
     bool  stickyLock  = true;   // держит цель пока жива в FOV; при смерти автосвап на следующую
     int   headMode    = 0;      // 0 = голова -> тело, 1 = только голова, 2 = только тело
     float headFrac    = 0.30f;  // высота точки (доля высоты бокса, если нет head)
     float headConf    = 0.55f;  // мин. увер. головы, чтоб целиться в башку
-    float smoothness  = 0.15f;  // сглаживание трекера (0 = резко, выше = плавнее)
+    float smoothness  = 0.15f;  // плавность доводки (0 = резко, выше = мягче без раскачки)
     float aimStrength = 0.15f;  // сила доводки (доля дистанции за тик)
     float aimDeadzone = 8.0f;   // радиус мёртвой зоны (px)
     float aimMaxStep  = 25.0f;  // макс. шаг мыши за один тик (px)
@@ -22,12 +23,12 @@ struct AimSettings
     int aimFov = 400;
 
     // --- отрисовка ---
-    bool showCrosshair = true;  // крестик по центру
+    bool showCrosshair = true;  // прицел OCULUS по центру
     bool showBoxes     = true;  // боксы целей
     bool showHeadBoxes = true;  // боксы голов (класс 1)
-    bool showLine      = true;  // линия до цели
-    bool showLog       = true;  // лог-панель справа сверху
-    bool showFov       = true;  // квадрат зоны наводки
+    bool showLine      = true;  // векторная линия до цели
+    bool showLog       = true;  // HUD-панель справа сверху
+    bool showFov       = true;  // рамка зоны наводки
 
     // --- производительность и поведение меню ---
     int  detMaxFps = 120;       // лимит YOLO FPS (40..240, 240 = без лимита; бережёт GPU для игры)
@@ -35,8 +36,9 @@ struct AimSettings
     bool grabFocus = false;     // false = меню открывается поверх игры без сворачивания (NoActivate)
 
     // --- клавиши (0 = отключена) ---
-    int aimKey1 = VK_LBUTTON;   // основная (зажать)
-    int aimKey2 = VK_MENU;      // доп (Alt)
+    int aimKey1     = VK_LBUTTON;   // основная (зажать)
+    int aimKey2     = VK_LMENU;     // доп (Left Alt, зажать)
+    int alwaysOnKey = VK_XBUTTON1;  // боковая кнопка мыши (X1 / Mouse4) — тумблер Always On
 
     // границы ползунков
     static constexpr float HD_MIN = 0.00f, HD_MAX = 0.50f;
@@ -55,6 +57,7 @@ struct RuntimeInfo
 {
     int   targets  = 0;
     bool  aimHeld  = false;
+    bool  alwaysOn = false;
     bool  gpu      = false;
     float capFps   = 0.f;
     float detFps   = 0.f;

@@ -13,6 +13,7 @@
 
 #include "ScreenCapture.h"
 #include "YoloDetector.h"
+#include "Loader.h"
 #include "Overlay.h"
 #include "Menu.h"
 #include "Settings.h"
@@ -21,6 +22,7 @@
 
 #include <Windows.h>
 #include <chrono>
+#include <memory>
 #include <string>
 #include <vector>
 #include <cwchar>
@@ -41,6 +43,7 @@ constexpr bool  FORCE_CPU       = false;  // false = пробуем DirectML; ф
 struct SharedAimParams
 {
     std::atomic<bool>  aimEnabled  { true  };
+    std::atomic<bool>  alwaysOn    { false };
     std::atomic<bool>  stickyLock  { true  };
     std::atomic<int>   headMode    { 0     };
     std::atomic<float> confThresh  { 0.30f };
@@ -53,16 +56,72 @@ struct SharedAimParams
     std::atomic<float> aimMaxStep  { 25.0f };
     std::atomic<int>   aimFov      { 400   };
     std::atomic<int>   detMaxFps   { 120   };
-    std::atomic<int>   aimKey1     { VK_LBUTTON };
-    std::atomic<int>   aimKey2     { VK_MENU    };
+    std::atomic<int>   aimKey1     { VK_LBUTTON  };
+    std::atomic<int>   aimKey2     { VK_LMENU    };
     std::atomic<bool>  menuVisible { false };
 };
 
 static SharedAimParams gParams;
 
+// Нормализация и проверка клавиш бинда (отсекает фантомные IME/драйверные VK и системные хоткеи).
+static int SanitizeBindKey(int vk)
+{
+    if (vk <= 0) return 0;
+    if (vk == VK_MENU)    vk = VK_LMENU;
+    if (vk == VK_SHIFT)   vk = VK_LSHIFT;
+    if (vk == VK_CONTROL) vk = VK_LCONTROL;
+
+    if (vk == 'N' || vk == VK_INSERT || vk == VK_F8 ||
+        vk == VK_ESCAPE || vk == VK_DELETE || vk == VK_BACK)
+        return 0;
+
+    switch (vk)
+    {
+    case VK_LBUTTON: case VK_RBUTTON: case VK_MBUTTON:
+    case VK_XBUTTON1: case VK_XBUTTON2:
+    case VK_LSHIFT: case VK_RSHIFT:
+    case VK_LCONTROL: case VK_RCONTROL:
+    case VK_LMENU: case VK_RMENU:
+    case VK_TAB: case VK_SPACE: case VK_CAPITAL: case VK_RETURN:
+    case VK_PRIOR: case VK_NEXT: case VK_END: case VK_HOME:
+    case VK_LEFT: case VK_UP: case VK_RIGHT: case VK_DOWN:
+    case VK_MULTIPLY: case VK_ADD: case VK_SUBTRACT: case VK_DECIMAL: case VK_DIVIDE:
+    case VK_OEM_1: case VK_OEM_PLUS: case VK_OEM_COMMA: case VK_OEM_MINUS:
+    case VK_OEM_PERIOD: case VK_OEM_2: case VK_OEM_3:
+    case VK_OEM_4: case VK_OEM_5: case VK_OEM_6: case VK_OEM_7:
+        return vk;
+    default:
+        break;
+    }
+    if (vk >= '0' && vk <= '9') return vk;
+    if (vk >= 'A' && vk <= 'Z') return vk;
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return vk;
+    if (vk >= VK_F1 && vk <= VK_F12) return vk;
+    return 0;
+}
+
+static bool IsBindDown(int vk)
+{
+    if (vk <= 0) return false;
+    if (vk == VK_MENU)
+        return ((GetAsyncKeyState(VK_MENU)  & 0x8000) != 0) ||
+               ((GetAsyncKeyState(VK_LMENU) & 0x8000) != 0) ||
+               ((GetAsyncKeyState(VK_RMENU) & 0x8000) != 0);
+    if (vk == VK_SHIFT)
+        return ((GetAsyncKeyState(VK_SHIFT)  & 0x8000) != 0) ||
+               ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0) ||
+               ((GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0);
+    if (vk == VK_CONTROL)
+        return ((GetAsyncKeyState(VK_CONTROL)  & 0x8000) != 0) ||
+               ((GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0) ||
+               ((GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0);
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
 static void SyncParamsFromSettings(const AimSettings& s, bool menuVisible)
 {
     gParams.aimEnabled.store(s.aimEnabled,   std::memory_order_relaxed);
+    gParams.alwaysOn.store(s.alwaysOn,       std::memory_order_relaxed);
     gParams.stickyLock.store(s.stickyLock,   std::memory_order_relaxed);
     gParams.headMode.store(s.headMode,       std::memory_order_relaxed);
     gParams.headFrac.store(s.headFrac,       std::memory_order_relaxed);
@@ -128,12 +187,26 @@ static void LoadConfig(AimSettings& s)
         else if (!strcmp(key, "showLine"))      s.showLine      = atoi(val) != 0;
         else if (!strcmp(key, "showLog"))       s.showLog       = atoi(val) != 0;
         else if (!strcmp(key, "showFov"))       s.showFov       = atoi(val) != 0;
-        else if (!strcmp(key, "aimKey1"))       s.aimKey1       = atoi(val);
-        else if (!strcmp(key, "aimKey2"))       s.aimKey2       = atoi(val);
+        else if (!strcmp(key, "aimKey1"))       s.aimKey1       = SanitizeBindKey(atoi(val));
+        else if (!strcmp(key, "aimKey2"))       s.aimKey2       = SanitizeBindKey(atoi(val));
+        else if (!strcmp(key, "alwaysOnKey"))   s.alwaysOnKey   = SanitizeBindKey(atoi(val));
         else if (!strcmp(key, "conf"))          gParams.confThresh.store(std::clamp((float)atof(val), 0.05f, 0.95f));
         else if (!strcmp(key, "iou"))           gParams.iouThresh.store(std::clamp((float)atof(val),  0.10f, 0.85f));
     }
     fclose(f);
+
+    // Защита от битых/дублирующихся биндов из старых конфигов и безопасный старт без автотяги мыши.
+    s.alwaysOn    = false;
+    s.aimKey1     = SanitizeBindKey(s.aimKey1);
+    s.aimKey2     = SanitizeBindKey(s.aimKey2);
+    s.alwaysOnKey = SanitizeBindKey(s.alwaysOnKey);
+    if (s.alwaysOnKey > 0)
+    {
+        if (s.aimKey1 == s.alwaysOnKey) s.aimKey1 = 0;
+        if (s.aimKey2 == s.alwaysOnKey) s.aimKey2 = 0;
+    }
+    if (s.aimKey1 > 0 && s.aimKey2 == s.aimKey1)
+        s.aimKey2 = 0;
 }
 
 static void SaveConfig(const AimSettings& s)
@@ -162,6 +235,7 @@ static void SaveConfig(const AimSettings& s)
     fprintf(f, "showFov=%d\n",         s.showFov ? 1 : 0);
     fprintf(f, "aimKey1=%d\n",         s.aimKey1);
     fprintf(f, "aimKey2=%d\n",         s.aimKey2);
+    fprintf(f, "alwaysOnKey=%d\n",     s.alwaysOnKey);
     fprintf(f, "conf=%.3f\n",          gParams.confThresh.load());
     fprintf(f, "iou=%.3f\n",           gParams.iouThresh.load());
     fclose(f);
@@ -345,12 +419,13 @@ static void ApplyDetections(const std::vector<Detection>& last,
 // Канал «кадр»: zero-copy swap из потока захвата в поток инференса.
 struct FrameChannel
 {
-    std::mutex              mtx;
-    std::condition_variable cv;
-    std::vector<uint8_t>    buf;
-    uint32_t                w = 0, h = 0;
-    size_t                  stride = 0;
-    uint64_t                stamp = 0;
+    std::mutex                            mtx;
+    std::condition_variable               cv;
+    std::vector<uint8_t>                  buf;
+    uint32_t                              w = 0, h = 0;
+    size_t                                stride = 0;
+    uint64_t                              stamp = 0;
+    std::chrono::steady_clock::time_point capTime{};
 };
 
 // Снапшот целей и точки наведения для отрисовки в main.
@@ -377,31 +452,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
 {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    // 1) Детектор YOLO (ONNX Runtime, DirectML/CPU)
+    // 1-2) Экран лоадера с OCULUS 3D Eye: софт не стартует до инициализации через него.
     std::wstring onnxPath = GetOnnxPath();
     YoloDetector det;
-    if (!det.Initialize(onnxPath, !FORCE_CPU))
-    {
-        Fatal((L"Не удалось загрузить ONNX: " + onnxPath).c_str());
-        return 1;
-    }
+    std::unique_ptr<ScreenCapture> capPtr;
+    LoaderOptions loaderOpts;
+    loaderOpts.useGpu           = !FORCE_CPU;
+    loaderOpts.openMenuOnLaunch = true;
+    loaderOpts.onnxPath         = onnxPath;
 
-    // 2) Захват (нативный BGRA без лишней конвертации в BGR — YoloDetector читает BGRA напрямую)
-    ScreenCapture::Config cfg;
-    cfg.fovWidth       = static_cast<UINT>(det.InputSize());
-    cfg.fovHeight      = static_cast<UINT>(det.InputSize());
-    cfg.frameTimeoutMs = 4;
-    cfg.convertToBGR   = false;
+    if (!Loader::Run(hInst, onnxPath, det, capPtr, loaderOpts) || !capPtr)
+        return 0;
 
-    ScreenCapture cap(cfg);
-    try { cap.Initialize(); }
-    catch (const std::exception& e)
-    {
-        wchar_t buf[512];
-        swprintf(buf, 512, L"Не удалось инициализировать захват:\n%hs", e.what());
-        Fatal(buf);
-        return 1;
-    }
+    ScreenCapture& cap = *capPtr;
 
     // 3) Оверлей (Direct2D + DirectComposition)
     RECT desk = cap.DesktopRect();
@@ -424,6 +487,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
 
     AimSettings s;
     LoadConfig(s);
+    if (loaderOpts.openMenuOnLaunch)
+        menu.SetVisible(true, s.grabFocus);
     SyncParamsFromSettings(s, menu.IsVisible());
 
     const float fovCx = cap.FovWidth()  * 0.5f;
@@ -451,6 +516,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         {
             if (cap.Capture())
             {
+                const auto capStampTime = std::chrono::steady_clock::now();
                 const auto& f = cap.GetFrame();
                 if (stageBuf.size() != f.sizeBytes)
                     stageBuf.resize(f.sizeBytes);
@@ -459,9 +525,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                 {
                     std::lock_guard<std::mutex> lk(fc.mtx);
                     fc.buf.swap(stageBuf);
-                    fc.w      = f.width;
-                    fc.h      = f.height;
-                    fc.stride = f.stride;
+                    fc.w       = f.width;
+                    fc.h       = f.height;
+                    fc.stride  = f.stride;
+                    fc.capTime = capStampTime;
                     ++fc.stamp;
                 }
                 fc.cv.notify_one();
@@ -505,8 +572,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         std::vector<Detection> stable, stableHeads;
         std::vector<int>       stableIds, headIds;
         std::vector<Detection> players, heads;
-        int  selectedId  = -1;
-        bool prevAimHeld = false;
+        int   selectedId   = -1;
+        int   prevLockedId = -1;
+        bool  prevAimHeld  = false;
+        float prevDx       = 0.0f;
+        float prevDy       = 0.0f;
+        bool  waitPostMove = false;
+        std::chrono::steady_clock::time_point lastMoveTime{};
+        std::chrono::steady_clock::time_point frameCapTime{};
 
         auto   detT      = std::chrono::steady_clock::now();
         auto   nextInf   = detT;
@@ -517,6 +590,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         {
             {
                 std::unique_lock<std::mutex> lk(fc.mtx);
+                // После MoveMouse ждём свежий кадр, снятый ПОСЛЕ поворота камеры игрой (~8..22 мс),
+                // чтобы инференс не стрелял второй раз по старому до-поворотному буферу.
+                if (waitPostMove)
+                {
+                    const auto minFresh = lastMoveTime + std::chrono::milliseconds(8);
+                    const auto deadline = lastMoveTime + std::chrono::milliseconds(22);
+                    fc.cv.wait_until(lk, deadline, [&]()
+                    {
+                        return !running.load(std::memory_order_relaxed) ||
+                               (fc.stamp != seen && fc.capTime >= minFresh);
+                    });
+                    waitPostMove = false;
+                }
                 fc.cv.wait(lk, [&]()
                 {
                     return !running.load(std::memory_order_relaxed) || fc.stamp != seen;
@@ -524,10 +610,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                 if (!running.load(std::memory_order_relaxed))
                     break;
 
-                seen   = fc.stamp;
-                w      = fc.w;
-                h      = fc.h;
-                stride = fc.stride;
+                seen         = fc.stamp;
+                w            = fc.w;
+                h            = fc.h;
+                stride       = fc.stride;
+                frameCapTime = fc.capTime;
                 priv.swap(fc.buf);
             }
 
@@ -535,6 +622,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                 continue;
 
             const bool  aimEn       = gParams.aimEnabled.load(std::memory_order_relaxed);
+            const bool  alwaysOn    = gParams.alwaysOn.load(std::memory_order_relaxed);
             const bool  stickyLock  = gParams.stickyLock.load(std::memory_order_relaxed);
             const int   headMode    = gParams.headMode.load(std::memory_order_relaxed);
             const float confThresh  = gParams.confThresh.load(std::memory_order_relaxed);
@@ -571,18 +659,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                     heads.push_back(d);
             }
 
-            const float ema = 1.0f - smoothness;
-            ApplyDetections(players, tracks,     stable,      stableIds, ema, 0, MIN_AGE, MAX_GAP);
-            ApplyDetections(heads,   headTracks, stableHeads, headIds,   ema, 1, 1,       2);
+            // Мгновенный отклик боксов без фазового отставания (при малом smoothness ~0.98).
+            const float playerEma = std::clamp(1.0f - smoothness * 0.35f, 0.65f, 0.98f);
+            const float headEma   = std::max(playerEma, 0.90f);
+            ApplyDetections(players, tracks,     stable,      stableIds, playerEma, 0, MIN_AGE, MAX_GAP);
+            ApplyDetections(heads,   headTracks, stableHeads, headIds,   headEma,   1, 1,       2);
 
-            const bool aimHeld = aimEn && !menuOpen &&
-                (((key1 > 0) && (GetAsyncKeyState(key1) & 0x8000) != 0) ||
-                 ((key2 > 0) && (GetAsyncKeyState(key2) & 0x8000) != 0));
+            const bool holdDown = IsBindDown(key1) || IsBindDown(key2);
+            const bool aimHeld  = aimEn && !menuOpen && (alwaysOn || holdDown);
 
-            // При отпускании клавиши аима сразу сбрасываем прошлый лок,
-            // чтобы следующее нажатие взяло ближайшую к прицелу цель.
+            // При отключении наведения сразу сбрасываем прошлый лок и историю ошибки.
             if (prevAimHeld && !aimHeld)
-                selectedId = -1;
+            {
+                selectedId   = -1;
+                prevLockedId = -1;
+                prevDx = prevDy = 0.0f;
+                waitPostMove = false;
+                lastMoveTime = {};
+            }
             prevAimHeld = aimHeld;
 
             // --- выбор цели: жёсткий лок при удержании клавиши аима ---
@@ -645,7 +739,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
             {
                 if (selIdx >= 0)
                 {
-                    targetIdx = selIdx;   // цель жива и в FOV — держим жёстко, не прыгаем на других
+                    if (!stickyLock && candIdx >= 0 &&
+                        candDist < sqDist(stable[selIdx]) * (AIM_SWITCH_HYST * AIM_SWITCH_HYST))
+                    {
+                        targetIdx  = candIdx;
+                        selectedId = stableIds[candIdx];
+                    }
+                    else
+                    {
+                        targetIdx = selIdx;   // цель жива и в FOV — держим жёстко, не прыгаем на других
+                    }
                 }
                 else if (stickyLock && selAliveInTracks)
                 {
@@ -756,16 +859,54 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
 
             if (hasLock && aimHeld)
             {
+                if (selectedId != prevLockedId)
+                {
+                    prevDx = prevDy = 0.0f;
+                    prevLockedId = selectedId;
+                }
+
+                // Не двигаем мышь повторно по устаревшему кадру, снятому до завершения прошлого MoveMouse.
+                const bool frameIsPostMove =
+                    (lastMoveTime.time_since_epoch().count() == 0) ||
+                    (frameCapTime >= lastMoveTime + std::chrono::milliseconds(4));
+
                 float dx   = aimPx - fovCx;
                 float dy   = aimPy - fovCy;
                 float dist = std::sqrt(dx * dx + dy * dy);
-                if (dist > aimDeadzone)
+                if (frameIsPostMove && dist > aimDeadzone && dist > 0.001f)
                 {
-                    float step = dist * aimStrength;
-                    if (step > aimMaxStep) step = aimMaxStep;
-                    MoveMouse(static_cast<int>(std::lround(dx / dist * step)),
-                              static_cast<int>(std::lround(dy / dist * step)));
+                    // Резкая пропорциональная доводка (как в классике, без вычитания deadzone).
+                    const float gain = aimStrength * (1.0f - smoothness * 0.65f);
+                    float step       = std::min(dist * gain, aimMaxStep);
+
+                    // Гасим только явный пинг-понг перелётом при высокой сенсе игры.
+                    float dampX = 1.0f, dampY = 1.0f;
+                    if (dx * prevDx < 0.0f && std::abs(dx) >= std::abs(prevDx) * 0.70f)
+                        dampX = 0.50f;
+                    if (dy * prevDy < 0.0f && std::abs(dy) >= std::abs(prevDy) * 0.70f)
+                        dampY = 0.50f;
+                    prevDx = dx;
+                    prevDy = dy;
+
+                    int moveX = static_cast<int>(std::lround((dx / dist) * step * dampX));
+                    int moveY = static_cast<int>(std::lround((dy / dist) * step * dampY));
+                    if (moveX != 0 || moveY != 0)
+                    {
+                        MoveMouse(moveX, moveY);
+                        lastMoveTime = std::chrono::steady_clock::now();
+                        waitPostMove = true;
+                    }
                 }
+                else
+                {
+                    prevDx = dx;
+                    prevDy = dy;
+                }
+            }
+            else
+            {
+                prevDx = prevDy = 0.0f;
+                prevLockedId = -1;
             }
 
             // Публикуем снапшот для оверлея
@@ -813,11 +954,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
 
     RenderSnapshot snap;
-    uint64_t lastDetStamp  = 0;
-    bool     menuNPrev     = false;
-    bool     prevMenuVis   = menu.IsVisible();
-    bool     prevAimHeldUi = false;
-    bool     firstOverlay  = true;
+    uint64_t lastDetStamp      = 0;
+    bool     menuNPrev         = false;
+    bool     prevAlwaysKeyDown = false;
+    bool     prevMenuVis       = menu.IsVisible();
+    bool     prevAimActiveUi   = false;
+    bool     prevAlwaysOnUi    = s.alwaysOn;
+    bool     firstOverlay      = true;
 
     double uiFps = 0.0;
     auto   fpsT  = std::chrono::steady_clock::now();
@@ -838,11 +981,23 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         if (GetAsyncKeyState(VK_F8) & 0x8000)
             break;
 
+        const bool listening = menu.IsListening();
+
         bool nDown = ((GetAsyncKeyState('N') & 0x8000) != 0) ||
                      ((GetAsyncKeyState(VK_INSERT) & 0x8000) != 0);
-        if (nDown && !menuNPrev && !menu.IsListening())
+        if (!listening && nDown && !menuNPrev)
             menu.Toggle(s.grabFocus);
-        menuNPrev = nDown;
+        menuNPrev = nDown || listening;
+
+        // Боковая кнопка мыши (по умолчанию X1 / VK_XBUTTON1) — мгновенный тумблер Always On (только в игре, при закрытом меню).
+        bool curMenuVisOpen = menu.IsVisible();
+        bool rawAlwaysDown  = IsBindDown(s.alwaysOnKey);
+        if (!curMenuVisOpen && !listening && rawAlwaysDown && !prevAlwaysKeyDown)
+        {
+            s.alwaysOn = !s.alwaysOn;
+            SyncParamsFromSettings(s, curMenuVisOpen);
+        }
+        prevAlwaysKeyDown = rawAlwaysDown || listening || curMenuVisOpen;
 
         // Если меню только что закрыли (N/Insert или крестик) — автосохранение конфига.
         bool curMenuVis  = menu.IsVisible();
@@ -852,9 +1007,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
             SaveConfig(s);
         prevMenuVis = curMenuVis;
 
-        bool aimHeldUi = s.aimEnabled && !curMenuVis &&
-            (((s.aimKey1 > 0) && (GetAsyncKeyState(s.aimKey1) & 0x8000) != 0) ||
-             ((s.aimKey2 > 0) && (GetAsyncKeyState(s.aimKey2) & 0x8000) != 0));
+        const bool holdDownUi     = IsBindDown(s.aimKey1) || IsBindDown(s.aimKey2);
+        const bool alwaysActiveUi = s.aimEnabled && !curMenuVis && s.alwaysOn;
+        const bool holdActiveUi   = s.aimEnabled && !curMenuVis && holdDownUi;
+        const bool aimActiveUi    = alwaysActiveUi || holdActiveUi;
 
         // Забираем свежий снапшот от потока инференса (если обновился)
         bool freshDet = false;
@@ -871,8 +1027,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         const auto nowLoop = std::chrono::steady_clock::now();
         const bool hudTick = (nowLoop - hudT) >= std::chrono::milliseconds(500);
         const bool overlayDirty = firstOverlay || freshDet || menuToggled ||
-                                  menuActive || (aimHeldUi != prevAimHeldUi) || hudTick;
-        prevAimHeldUi = aimHeldUi;
+                                  menuActive || (aimActiveUi != prevAimActiveUi) ||
+                                  (s.alwaysOn != prevAlwaysOnUi) || hudTick;
+        prevAimActiveUi = aimActiveUi;
+        prevAlwaysOnUi  = s.alwaysOn;
         if (hudTick) hudT = nowLoop;
         firstOverlay = false;
 
@@ -887,117 +1045,235 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         const float detFps = gDetFps.load(std::memory_order_relaxed);
         const float infMs  = gInfMs.load(std::memory_order_relaxed);
 
-        // --- отрисовка оверлея только при реальном изменении (убирает фризы DWM/MPO) ---
+        // --- отрисовка оверлея (OCULUS // NEURAL TARGETING — Gothic Crimson-Monochrome) ---
         if (overlayDirty)
         {
+            constexpr COLORREF kColVoid      = RGB(7, 5, 7);
+            constexpr COLORREF kColDarkCrim  = RGB(78, 9, 18);
+            constexpr COLORREF kColMidCrim   = RGB(176, 22, 40);
+            constexpr COLORREF kColVividCrim = RGB(255, 28, 50);
+            constexpr COLORREF kColRose      = RGB(232, 76, 94);
+            constexpr COLORREF kColBone      = RGB(238, 230, 234);
+            constexpr COLORREF kColAsh       = RGB(152, 142, 148);
+
             overlay.BeginDraw();
 
-        const int crossX = cap.CropRect().left + static_cast<int>(fovCx);
-        const int crossY = cap.CropRect().top  + static_cast<int>(fovCy);
-        if (s.showCrosshair)
-        {
-            overlay.DrawFilledRect(crossX - 6, crossY - 1, 13, 3, RGB(255, 255, 255));
-            overlay.DrawFilledRect(crossX - 1, crossY - 6, 3, 13, RGB(255, 255, 255));
-        }
+            const int crossX = cap.CropRect().left + static_cast<int>(fovCx);
+            const int crossY = cap.CropRect().top  + static_cast<int>(fovCy);
 
-        if (hasLock && s.showLine)
-        {
-            int tx = cap.CropRect().left + static_cast<int>(snap.aimPx);
-            int ty = cap.CropRect().top  + static_cast<int>(snap.aimPy);
-            COLORREF lineCol = snap.aimIsHead ? RGB(154, 222, 42) : RGB(0, 255, 255);
-            overlay.DrawLine(crossX, crossY, tx, ty, lineCol, 2);
-            overlay.DrawFilledRect(tx - 3, ty - 3, 7, 7, lineCol);
-        }
-
-        if (s.showBoxes)
-        {
-            for (size_t i = 0; i < snap.stable.size(); ++i)
+            // 1) Рамка зоны наводки (FOV) — тонкий контур запекшейся крови + алые угловые скобы + засечки осей
+            if (s.showFov)
             {
-                const auto& d = snap.stable[i];
-                int x = cap.CropRect().left + static_cast<int>(d.x);
-                int y = cap.CropRect().top  + static_cast<int>(d.y);
-                int w = static_cast<int>(d.w);
-                int h = static_cast<int>(d.h);
+                const int half = s.aimFov / 2;
+                const int fx   = crossX - half;
+                const int fy   = crossY - half;
+                const int cLen = std::clamp(s.aimFov / 14, 10, 26);
 
-                bool isTarget = (static_cast<int>(i) == snap.targetIdx);
-                overlay.DrawRect(x, y, w, h,
-                                 isTarget ? RGB(0, 220, 255) : RGB(255, 45, 45),
-                                 isTarget ? 3 : 2);
+                overlay.DrawRect(fx, fy, s.aimFov, s.aimFov, kColDarkCrim, 1, aimActiveUi ? 125 : 85);
+                overlay.DrawCornerBox(fx, fy, s.aimFov, s.aimFov, cLen,
+                                      aimActiveUi ? kColVividCrim : kColMidCrim,
+                                      2, aimActiveUi ? 245 : 195);
 
-                wchar_t lbl[32];
-                swprintf(lbl, 32, L"%.2f", d.confidence);
-                overlay.DrawText(x, (y > 18) ? y - 18 : y + 2, lbl, 15,
-                                 isTarget ? RGB(0, 200, 255) : RGB(255, 80, 80), true);
+                const COLORREF tickCol = aimActiveUi ? kColVividCrim : kColDarkCrim;
+                const uint8_t  tickA   = aimActiveUi ? 210 : 140;
+                overlay.DrawLine(crossX, fy - 3, crossX, fy + 4, tickCol, 1, tickA);
+                overlay.DrawLine(crossX, fy + s.aimFov - 4, crossX, fy + s.aimFov + 3, tickCol, 1, tickA);
+                overlay.DrawLine(fx - 3, crossY, fx + 4, crossY, tickCol, 1, tickA);
+                overlay.DrawLine(fx + s.aimFov - 4, crossY, fx + s.aimFov + 3, crossY, tickCol, 1, tickA);
+
+                if (alwaysActiveUi)
+                {
+                    overlay.DrawDiamond(fx, fy, 3, kColVividCrim, true, 1, 240);
+                    overlay.DrawText(fx + 8, fy - 15, L"OCULUS // ALWAYS ON", 11, kColVividCrim, true, 235, true);
+                }
             }
-        }
 
-        if (s.showHeadBoxes)
-        {
-            for (size_t i = 0; i < snap.stableHeads.size(); ++i)
+            // 2) Боксы персонажей — готические угловые скобы + статус-плашка захваченной цели
+            if (s.showBoxes)
             {
-                const auto& hd = snap.stableHeads[i];
-                int x = cap.CropRect().left + static_cast<int>(hd.x);
-                int y = cap.CropRect().top  + static_cast<int>(hd.y);
-                int w = static_cast<int>(hd.w);
-                int h = static_cast<int>(hd.h);
+                for (size_t i = 0; i < snap.stable.size(); ++i)
+                {
+                    const auto& d = snap.stable[i];
+                    const int x = cap.CropRect().left + static_cast<int>(d.x);
+                    const int y = cap.CropRect().top  + static_cast<int>(d.y);
+                    const int w = static_cast<int>(d.w);
+                    const int h = static_cast<int>(d.h);
+                    if (w <= 2 || h <= 2) continue;
 
-                bool isLockedHead = (static_cast<int>(i) == snap.lockedHeadIdx);
-                overlay.DrawRect(x, y, w, h,
-                                 isLockedHead ? RGB(154, 222, 42) : RGB(255, 175, 40),
-                                 isLockedHead ? 2 : 1);
+                    const bool isTarget = (static_cast<int>(i) == snap.targetIdx);
+                    const int  pct      = std::clamp(static_cast<int>(std::lround(d.confidence * 100.0f)), 0, 99);
+
+                    if (isTarget)
+                    {
+                        const int cLen = std::clamp(std::min(w, h) / 3, 7, 18);
+                        overlay.DrawFilledRect(x, y, w, h, RGB(145, 10, 24), 22);
+                        overlay.DrawRect(x, y, w, h, kColDarkCrim, 1, 175);
+                        overlay.DrawCornerBox(x, y, w, h, cLen, kColVividCrim, 2, 255);
+                        if (w >= 22 && h >= 22)
+                            overlay.DrawCornerBox(x + 3, y + 3, w - 6, h - 6,
+                                                  std::min(5, (std::min(w, h) - 6) / 2),
+                                                  kColBone, 1, 175, false);
+
+                        wchar_t lbl[48];
+                        swprintf(lbl, 48, L"LOCK // %s %d%%",
+                                 snap.aimIsHead ? L"HEAD" : L"BODY", pct);
+                        const int tagY = (y > 20) ? (y - 18) : (y + 2);
+                        const int tagW = 114;
+                        overlay.DrawFilledRect(x, tagY, tagW, 15, kColVoid, 220);
+                        overlay.DrawRect(x, tagY, tagW, 15, kColDarkCrim, 1, 225);
+                        overlay.DrawFilledRect(x, tagY, 2, 15, kColVividCrim, 255);
+                        overlay.DrawText(x + 6, tagY + 1, lbl, 11, kColBone, true, 250, true);
+                    }
+                    else
+                    {
+                        const int cLen = std::clamp(std::min(w, h) / 4, 5, 14);
+                        overlay.DrawRect(x, y, w, h, kColDarkCrim, 1, 105);
+                        overlay.DrawCornerBox(x, y, w, h, cLen, kColMidCrim, 2, 215);
+
+                        wchar_t lbl[24];
+                        swprintf(lbl, 24, L"%d%%", pct);
+                        const int tagY = (y > 16) ? (y - 15) : (y + 2);
+                        overlay.DrawText(x + 1, tagY, lbl, 11, kColAsh, true, 220, true);
+                    }
+                }
             }
-        }
 
-        if (s.showLog)
-        {
-            const int panelW = 236, panelH = 148;
-            const int px = overlay.Width() - panelW - 12, py = 12;
-            overlay.DrawFilledRect(px, py, panelW, panelH, RGB(20, 22, 26), 215);
-            overlay.DrawRect(px, py, panelW, panelH, RGB(60, 65, 75), 1);
+            // 3) Боксы головы — костяные скобы на захваченной голове, багровые на остальных
+            if (s.showHeadBoxes)
+            {
+                for (size_t i = 0; i < snap.stableHeads.size(); ++i)
+                {
+                    const auto& hd = snap.stableHeads[i];
+                    const int x = cap.CropRect().left + static_cast<int>(hd.x);
+                    const int y = cap.CropRect().top  + static_cast<int>(hd.y);
+                    const int w = static_cast<int>(hd.w);
+                    const int h = static_cast<int>(hd.h);
+                    if (w <= 2 || h <= 2) continue;
 
-            wchar_t line[128];
-            swprintf(line, 128, L"TARGETS: %zu (H:%zu)", snap.stable.size(), snap.stableHeads.size());
-            overlay.DrawText(px + 10, py + 8,  line, 16, RGB(255, 90, 90), true);
-            swprintf(line, 128, L"MODE: %s (%.1f ms)", det.UseGpu() ? L"DML" : L"CPU", infMs);
-            overlay.DrawText(px + 10, py + 30, line, 15, RGB(255, 200, 90), false);
-            const wchar_t* partTxt = snap.aimIsHead ? L"HEAD" : L"BODY";
-            swprintf(line, 128, L"AIM: %s %s sm%.2f", aimHeldUi ? L"ON" : L"OFF",
-                     hasLock ? partTxt : L"-", s.smoothness);
-            overlay.DrawText(px + 10, py + 52, line, 15,
-                             aimHeldUi ? RGB(0, 220, 120) : RGB(150, 150, 155), false);
-            swprintf(line, 128, L"CAP: %.0f  DET: %.0f fps", capFps, detFps);
-            overlay.DrawText(px + 10, py + 74, line, 15, RGB(120, 220, 120), false);
-            swprintf(line, 128, L"UI: %.0f fps", uiFps);
-            overlay.DrawText(px + 10, py + 96, line, 15, RGB(120, 175, 240), false);
-            if (hasLock)
-                swprintf(line, 128, L"LOCK: %+.0f, %+.0f", snap.aimPx - fovCx, snap.aimPy - fovCy);
-            else
-                swprintf(line, 128, L"LOCK: none");
-            overlay.DrawText(px + 10, py + 118, line, 15,
-                             hasLock ? RGB(0, 255, 255) : RGB(140, 140, 145), false);
-        }
+                    const bool isLockedHead = (static_cast<int>(i) == snap.lockedHeadIdx);
+                    const int  cLen         = std::clamp(std::min(w, h) / 3, 3, 8);
+                    if (isLockedHead)
+                    {
+                        overlay.DrawRect(x, y, w, h, kColVividCrim, 1, 185);
+                        overlay.DrawCornerBox(x, y, w, h, cLen, kColBone, 2, 255);
+                    }
+                    else
+                    {
+                        overlay.DrawCornerBox(x, y, w, h, cLen, kColRose, 1, 195);
+                    }
+                }
+            }
 
-        if (s.showFov)
-        {
-            int half = s.aimFov / 2;
-            overlay.DrawRect(crossX - half, crossY - half,
-                             s.aimFov, s.aimFov, RGB(80, 255, 120), 2, 180);
-        }
+            // 4) Вектор наведения и ромбовидный маркер точки захвата
+            if (hasLock && s.showLine)
+            {
+                const int tx = cap.CropRect().left + static_cast<int>(std::lround(snap.aimPx));
+                const int ty = cap.CropRect().top  + static_cast<int>(std::lround(snap.aimPy));
+                const COLORREF vecCol = snap.aimIsHead ? kColVividCrim : kColRose;
 
-        overlay.EndDraw();
+                overlay.DrawLine(crossX, crossY, tx, ty, RGB(0, 0, 0), 3, 150);
+                overlay.DrawLine(crossX, crossY, tx, ty, vecCol, 2, 225);
+                overlay.DrawDiamond(tx, ty, 6, kColBone, false, 1, 225);
+                overlay.DrawDiamond(tx, ty, 3, kColVividCrim, true, 1, 255);
+            }
+
+            // 5) Прицел OCULUS — тонкое готическое перекрестие с разрывом и алым ромбом-зрачком
+            if (s.showCrosshair)
+            {
+                const int gap = hasLock ? 3 : 4;
+                const int arm = 7;
+
+                // Тёмная подложка для читаемости на снегу/небе/вспышках
+                overlay.DrawLine(crossX - gap - arm, crossY, crossX - gap, crossY, RGB(0, 0, 0), 3, 175);
+                overlay.DrawLine(crossX + gap, crossY, crossX + gap + arm, crossY, RGB(0, 0, 0), 3, 175);
+                overlay.DrawLine(crossX, crossY - gap - arm, crossX, crossY - gap, RGB(0, 0, 0), 3, 175);
+                overlay.DrawLine(crossX, crossY + gap, crossX, crossY + gap + arm, RGB(0, 0, 0), 3, 175);
+
+                const COLORREF armCol = hasLock ? kColVividCrim : kColBone;
+                overlay.DrawLine(crossX - gap - arm, crossY, crossX - gap, crossY, armCol, 1, 240);
+                overlay.DrawLine(crossX + gap, crossY, crossX + gap + arm, crossY, armCol, 1, 240);
+                overlay.DrawLine(crossX, crossY - gap - arm, crossX, crossY - gap, armCol, 1, 240);
+                overlay.DrawLine(crossX, crossY + gap, crossX, crossY + gap + arm, armCol, 1, 240);
+
+                if (hasLock || aimActiveUi)
+                    overlay.DrawDiamond(crossX, crossY, hasLock ? 2 : 1,
+                                        hasLock ? kColBone : kColVividCrim, true, 1, 250);
+                else
+                    overlay.DrawFilledRect(crossX, crossY, 1, 1, kColBone, 210);
+            }
+
+            // 6) Верхняя правая панель телеметрии в стиле OCULUS // NEURAL TARGETING
+            if (s.showLog)
+            {
+                const int panelW = 258, panelH = 156;
+                const int px = overlay.Width() - panelW - 14, py = 14;
+
+                overlay.DrawFilledRect(px, py, panelW, panelH, kColVoid, 232);
+                overlay.DrawRect(px, py, panelW, panelH, RGB(0, 0, 0), 1, 255);
+                overlay.DrawRect(px + 1, py + 1, panelW - 2, panelH - 2, kColDarkCrim, 1, 255);
+                overlay.DrawFilledRect(px + 2, py + 2, panelW - 4, 2,
+                                       aimActiveUi ? kColVividCrim : kColMidCrim, 240);
+                overlay.DrawCornerBox(px + 1, py + 1, panelW - 2, panelH - 2, 7,
+                                      kColVividCrim, 1, 235, false);
+
+                overlay.DrawDiamond(px + 13, py + 15, 4,
+                                    aimActiveUi ? kColVividCrim : kColMidCrim, true, 1, 255);
+                overlay.DrawText(px + 23, py + 8, L"OCULUS // HUD", 13, kColBone, true, 255, true);
+
+                const wchar_t* stBadge = alwaysActiveUi ? L"[ALWAYS]"
+                                       : (holdActiveUi  ? L"[ACTIVE]" : L"[IDLE]");
+                overlay.DrawText(px + panelW - 74, py + 8, stBadge, 12,
+                                 aimActiveUi ? kColVividCrim : kColAsh, true, 245, true);
+                overlay.DrawLine(px + 8, py + 27, px + panelW - 8, py + 27, kColDarkCrim, 1, 230);
+
+                wchar_t line[128];
+                swprintf(line, 128, L"TARGETS : %zu  (HEAD: %zu)",
+                         snap.stable.size(), snap.stableHeads.size());
+                overlay.DrawText(px + 10, py + 34, line, 12,
+                                 snap.stable.size() > 0 ? kColVividCrim : kColAsh, true, 245, true);
+
+                swprintf(line, 128, L"ENGINE  : %s  (%.1f ms)",
+                         det.UseGpu() ? L"DML" : L"CPU", infMs);
+                overlay.DrawText(px + 10, py + 54, line, 12, kColBone, false, 235, true);
+
+                const wchar_t* modeTxt = alwaysActiveUi ? L"ALWAYS"
+                                       : (holdActiveUi  ? L"HOLD" : L"OFF");
+                const wchar_t* partTxt = snap.aimIsHead ? L"HEAD" : L"BODY";
+                swprintf(line, 128, L"AIM     : %s [%s] s%.2f",
+                         modeTxt, hasLock ? partTxt : L"-", s.smoothness);
+                overlay.DrawText(px + 10, py + 74, line, 12,
+                                 aimActiveUi ? kColVividCrim : kColAsh, true, 245, true);
+
+                swprintf(line, 128, L"STREAM  : CAP %.0f | DET %.0f", capFps, detFps);
+                overlay.DrawText(px + 10, py + 94, line, 12, kColBone, false, 230, true);
+
+                swprintf(line, 128, L"OVERLAY : %.0f FPS", uiFps);
+                overlay.DrawText(px + 10, py + 114, line, 12, kColAsh, false, 225, true);
+
+                if (hasLock)
+                    swprintf(line, 128, L"VECTOR  : %+.0f, %+.0f px",
+                             snap.aimPx - fovCx, snap.aimPy - fovCy);
+                else
+                    swprintf(line, 128, L"VECTOR  : NO LOCK");
+                overlay.DrawText(px + 10, py + 134, line, 12,
+                                 hasLock ? kColRose : kColAsh, false, 235, true);
+            }
+
+            overlay.EndDraw();
         } // end if (overlayDirty)
 
         // --- рендер меню (ImGui + DX11), если открыто ---
         {
             RuntimeInfo ri;
-            ri.targets = static_cast<int>(snap.stable.size());
-            ri.aimHeld = aimHeldUi;
-            ri.gpu     = det.UseGpu();
-            ri.capFps  = capFps;
-            ri.detFps  = detFps;
-            ri.infMs   = infMs;
-            ri.uiFps   = static_cast<float>(uiFps);
-            ri.maxConf = snap.maxConf;
+            ri.targets  = static_cast<int>(snap.stable.size());
+            ri.aimHeld  = holdActiveUi;
+            ri.alwaysOn = alwaysActiveUi;
+            ri.gpu      = det.UseGpu();
+            ri.capFps   = capFps;
+            ri.detFps   = detFps;
+            ri.infMs    = infMs;
+            ri.uiFps    = static_cast<float>(uiFps);
+            ri.maxConf  = snap.maxConf;
 
             Menu::Action act = menu.Render(s, gParams.confThresh, gParams.iouThresh, ri);
             if (act == Menu::Action::Save)
