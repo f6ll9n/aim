@@ -20,7 +20,7 @@ target_link_libraries(screen_capture PRIVATE d3d11 dxgi)
 
 if(OpenCV_FOUND)
     # ONNX Runtime (prebuilt DirectML) — ускорение инференса на AMD/NVIDIA GPU.
-    set(ORT_ROOT "C:/Users/f6ll9n/onnxruntime-directml")
+    set(ORT_ROOT "C:/Users/f6ll9n/onnxruntime-directml" CACHE PATH "Path to ONNX Runtime DirectML")
 
     # ImGui (vendored) + DX11/win32 backends — меню настроек.
     set(IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui-1.91.9")

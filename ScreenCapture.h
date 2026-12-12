@@ -73,6 +73,13 @@ public:
 
     const Frame& GetFrame() const noexcept { return m_frame; }
 
+    // O(1) забрать внутренний буфер кадра без memcpy (инвалидирует GetFrame().data).
+    void SwapFrameBuffer(std::vector<uint8_t>& out) noexcept
+    {
+        m_buffer.swap(out);
+        m_frame.data = nullptr;
+    }
+
     // Динамическое изменение FOV (только если dynamicFov=true).
     void SetFovSize(UINT w, UINT h);
 

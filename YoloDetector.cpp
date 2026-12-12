@@ -221,10 +221,14 @@ std::vector<Detection> YoloDetector::Detect(const cv::Mat& frame,
         return {};
 
     const cv::Mat* srcMat = &frame;
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
     if (frame.cols != m_imgsz || frame.rows != m_imgsz)
     {
         cv::resize(frame, m_resized, cv::Size(m_imgsz, m_imgsz), 0, 0, cv::INTER_LINEAR);
         srcMat = &m_resized;
+        scaleX = static_cast<float>(frame.cols) / static_cast<float>(m_imgsz);
+        scaleY = static_cast<float>(frame.rows) / static_cast<float>(m_imgsz);
     }
 
     if (srcMat->channels() == 4)
@@ -293,7 +297,9 @@ std::vector<Detection> YoloDetector::Detect(const cv::Mat& frame,
             if (uni > 0.f && inter / uni > iouThresh) { keep = false; break; }
         }
         if (keep)
-            dets.push_back({ c.x1, c.y1, c.x2 - c.x1, c.y2 - c.y1, c.conf, c.cls });
+            dets.push_back({ c.x1 * scaleX, c.y1 * scaleY,
+                             (c.x2 - c.x1) * scaleX, (c.y2 - c.y1) * scaleY,
+                             c.conf, c.cls });
     }
 
     return dets;

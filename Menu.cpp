@@ -654,7 +654,7 @@ LRESULT CALLBACK Menu::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-bool Menu::Create(HINSTANCE hInst, int screenW, int screenH)
+bool Menu::Create(HINSTANCE hInst, const RECT& screenRect)
 {
     m_hInst = hInst;
 
@@ -666,8 +666,10 @@ bool Menu::Create(HINSTANCE hInst, int screenW, int screenH)
     wc.lpszClassName = kMenuClass;
     RegisterClassExW(&wc);
 
-    int x = (screenW - m_w) / 2;
-    int y = (screenH - m_h) / 2 - 20;
+    const int screenW = screenRect.right  - screenRect.left;
+    const int screenH = screenRect.bottom - screenRect.top;
+    int x = screenRect.left + (screenW - m_w) / 2;
+    int y = screenRect.top  + (screenH - m_h) / 2 - 20;
 
     m_hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
@@ -730,8 +732,12 @@ bool Menu::Create(HINSTANCE hInst, int screenW, int screenH)
     std::string faPath = ExeDir() + "fa-solid-900.ttf";
     g_iconFont = io.Fonts->AddFontFromFileTTF(faPath.c_str(), 18.0f, nullptr, kIconRanges);
     if (!g_iconFont)
-        g_iconFont = io.Fonts->AddFontFromFileTTF(
-            "C:\\Users\\f6ll9n\\Desktop\\aim\\fonts\\fa-solid-900.ttf", 18.0f, nullptr, kIconRanges);
+    {
+        std::string faSub = ExeDir() + "fonts\\fa-solid-900.ttf";
+        g_iconFont = io.Fonts->AddFontFromFileTTF(faSub.c_str(), 18.0f, nullptr, kIconRanges);
+    }
+    if (!g_iconFont)
+        g_iconFont = io.Fonts->AddFontFromFileTTF("fonts\\fa-solid-900.ttf", 18.0f, nullptr, kIconRanges);
 
     SetStyle();
     return true;
@@ -875,22 +881,45 @@ void Menu::UpdateEye(float dt, const RuntimeInfo& info)
     }
 }
 
-void Menu::Destroy()
+void Menu::ReleaseDeviceResources()
 {
-    m_eye.reset();
-    if (ImGui::GetCurrentContext() != nullptr)
-    {
-        ImGui_ImplDX11_Shutdown();
-        ImGui_ImplWin32_Shutdown();
-        ImGui::DestroyContext();
-    }
-
     if (m_eyeSrv) { m_eyeSrv->Release(); m_eyeSrv = nullptr; }
     if (m_eyeTex) { m_eyeTex->Release(); m_eyeTex = nullptr; }
     if (m_rtv)    { m_rtv->Release();    m_rtv    = nullptr; }
     if (m_ctx)    { m_ctx->ClearState(); m_ctx->Release(); m_ctx = nullptr; }
     if (m_swap)   { m_swap->Release();   m_swap   = nullptr; }
     if (m_device) { m_device->Release(); m_device = nullptr; }
+}
+
+bool Menu::RecreateDevice()
+{
+    if (!m_hwnd) return false;
+    if (ImGui::GetCurrentContext() != nullptr && m_device)
+        ImGui_ImplDX11_Shutdown();
+    ReleaseDeviceResources();
+
+    if (!CreateDeviceAndSwapChain() || !CreateEyeResources())
+    {
+        ReleaseDeviceResources();
+        return false;
+    }
+    if (ImGui::GetCurrentContext() != nullptr)
+        ImGui_ImplDX11_Init(m_device, m_ctx);
+    return true;
+}
+
+void Menu::Destroy()
+{
+    m_eye.reset();
+    if (ImGui::GetCurrentContext() != nullptr)
+    {
+        if (m_device)
+            ImGui_ImplDX11_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+    }
+
+    ReleaseDeviceResources();
     if (m_hwnd)   { DestroyWindow(m_hwnd); m_hwnd = nullptr; }
 }
 
@@ -1014,8 +1043,15 @@ Menu::Action Menu::Render(AimSettings& s,
                           const RuntimeInfo& info)
 {
     Action action = Action::None;
-    if (!m_visible || !m_device || !m_swap || !m_rtv)
+    if (!m_visible)
         return action;
+    if (!m_device || !m_swap || !m_rtv)
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (now - m_lastRetryMs < 500) return action;
+        m_lastRetryMs = now;
+        if (!RecreateDevice()) return action;
+    }
 
     m_grabFocus = s.grabFocus;
 
@@ -1350,6 +1386,25 @@ Menu::Action Menu::Render(AimSettings& s,
             ImGui::SetCursorScreenPos(ImVec2(rp.x, rp.y + ImGui::GetTextLineHeight() + 4.0f));
         }
         EndGroupBox();
+
+        BeginGroupBox("Quick Swap", colW);
+        {
+            OculusCheck("##qs_en", "Свап двух ганов", &s.quickSwapEnabled);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("По нажатию клавиши свапает между двумя выбранными слотами (например 5 <-> 6).");
+            KeyBindTag("##kb_qs_key", &s.quickSwapKey, true, s);
+
+            ImVec2 rp = ImGui::GetCursorScreenPos();
+            ImGui::TextColored(ImVec4(0.82f, 0.78f, 0.80f, contentAlpha), "Ган 1 (слот A)");
+            KeyBindTag("##kb_qs_s1", &s.swapSlot1, true, s);
+            ImGui::SetCursorScreenPos(ImVec2(rp.x, rp.y + ImGui::GetTextLineHeight() + 6.0f));
+
+            rp = ImGui::GetCursorScreenPos();
+            ImGui::TextColored(ImVec4(0.82f, 0.78f, 0.80f, contentAlpha), "Ган 2 (слот B)");
+            KeyBindTag("##kb_qs_s2", &s.swapSlot2, true, s);
+            ImGui::SetCursorScreenPos(ImVec2(rp.x, rp.y + ImGui::GetTextLineHeight() + 4.0f));
+        }
+        EndGroupBox();
         break;
     }
 
@@ -1372,7 +1427,7 @@ Menu::Action Menu::Render(AimSettings& s,
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Ограничивает нагрузку DirectML на видеокарту.\n100-120 fps обычно убирают фризы игры без потери плавности аима.");
         OculusSliderI("Лимит UI FPS", "##uiMaxFps", &s.uiMaxFps,
-                      AimSettings::UIFPS_MIN, AimSettings::UIFPS_MAX, "%d fps", "240 fps");
+                      AimSettings::UIFPS_MIN, AimSettings::UIFPS_MAX, "%d fps", "Без лимита");
         ImGui::Dummy(ImVec2(0, 2));
         OculusCheck("##v_grab", "Перехват фокуса (для курсора)", &s.grabFocus);
         if (ImGui::IsItemHovered())
@@ -1437,17 +1492,17 @@ Menu::Action Menu::Render(AimSettings& s,
                 if (presetIdx == 0)
                 {
                     s.aimStrength = 0.12f; s.smoothness = 0.22f; s.aimMaxStep = 20.0f;
-                    s.aimDeadzone = 9.0f;  s.aimFov = 320;
+                    s.aimDeadzone = 9.0f;  s.aimFov = 320; s.headFrac = 0.30f; s.headConf = 0.60f;
                 }
                 else if (presetIdx == 1)
                 {
                     s.aimStrength = 0.24f; s.smoothness = 0.10f; s.aimMaxStep = 36.0f;
-                    s.aimDeadzone = 6.0f;  s.aimFov = 420;
+                    s.aimDeadzone = 6.0f;  s.aimFov = 420; s.headFrac = 0.26f; s.headConf = 0.50f;
                 }
                 else
                 {
                     s.aimStrength = 0.45f; s.smoothness = 0.00f; s.aimMaxStep = 65.0f;
-                    s.aimDeadzone = 2.0f;  s.aimFov = 640;
+                    s.aimDeadzone = 2.0f;  s.aimFov = 640; s.headFrac = 0.24f; s.headConf = 0.40f;
                 }
                 flashMsg = "Пресет применён"; flashT = 1.5f;
             }
@@ -1512,6 +1567,14 @@ Menu::Action Menu::Render(AimSettings& s,
         BeginGroupBox("Controls & Notes", colW);
         OculusInfoRow("Открыть / скрыть", "N / INSERT", IM_COL32(226, 220, 224, 255));
         OculusInfoRow("Always On (тумблер)", KeyName(s.alwaysOnKey).c_str(), IM_COL32(255, 28, 50, 255));
+        {
+            char swapLbl[32];
+            std::snprintf(swapLbl, sizeof(swapLbl), "%s (%s/%s)",
+                          KeyName(s.quickSwapKey).c_str(),
+                          KeyName(s.swapSlot1).c_str(),
+                          KeyName(s.swapSlot2).c_str());
+            OculusInfoRow("Свап ганов", swapLbl, IM_COL32(236, 224, 226, 255));
+        }
         OculusInfoRow("Выгрузить софт",   "F8",         IM_COL32(232, 20, 40, 255));
         ImGui::Dummy(ImVec2(0, 6));
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + g_box.innerW);
@@ -1544,24 +1607,58 @@ Menu::Action Menu::Render(AimSettings& s,
 
         auto assignBind = [&](int vk)
         {
+            int prevVal = *m_listenTarget;
             *m_listenTarget = vk;
-            // Убираем конфликт одинаковой клавиши между Hold-слотами и тумблером Always On
+            // Убираем конфликты между биндами аима, Always On и Quick Swap
             if (vk > 0)
             {
                 if (m_listenTarget == &s.alwaysOnKey)
                 {
-                    if (s.aimKey1 == vk) s.aimKey1 = 0;
-                    if (s.aimKey2 == vk) s.aimKey2 = 0;
+                    if (s.aimKey1 == vk)      s.aimKey1 = 0;
+                    if (s.aimKey2 == vk)      s.aimKey2 = 0;
+                    if (s.quickSwapKey == vk) s.quickSwapKey = 0;
+                    if (s.swapSlot1 == vk)    s.swapSlot1 = 0;
+                    if (s.swapSlot2 == vk)    s.swapSlot2 = 0;
                 }
                 else if (m_listenTarget == &s.aimKey1)
                 {
-                    if (s.aimKey2 == vk)     s.aimKey2 = 0;
-                    if (s.alwaysOnKey == vk) s.alwaysOnKey = 0;
+                    if (s.aimKey2 == vk)      s.aimKey2 = 0;
+                    if (s.alwaysOnKey == vk)  s.alwaysOnKey = 0;
+                    if (s.quickSwapKey == vk) s.quickSwapKey = 0;
+                    if (s.swapSlot1 == vk)    s.swapSlot1 = 0;
+                    if (s.swapSlot2 == vk)    s.swapSlot2 = 0;
                 }
                 else if (m_listenTarget == &s.aimKey2)
                 {
+                    if (s.aimKey1 == vk)      s.aimKey1 = 0;
+                    if (s.alwaysOnKey == vk)  s.alwaysOnKey = 0;
+                    if (s.quickSwapKey == vk) s.quickSwapKey = 0;
+                    if (s.swapSlot1 == vk)    s.swapSlot1 = 0;
+                    if (s.swapSlot2 == vk)    s.swapSlot2 = 0;
+                }
+                else if (m_listenTarget == &s.quickSwapKey)
+                {
                     if (s.aimKey1 == vk)     s.aimKey1 = 0;
+                    if (s.aimKey2 == vk)     s.aimKey2 = 0;
                     if (s.alwaysOnKey == vk) s.alwaysOnKey = 0;
+                    if (s.swapSlot1 == vk)   s.swapSlot1 = 0;
+                    if (s.swapSlot2 == vk)   s.swapSlot2 = 0;
+                }
+                else if (m_listenTarget == &s.swapSlot1)
+                {
+                    if (s.swapSlot2 == vk)    s.swapSlot2 = (prevVal != vk ? prevVal : 0);
+                    if (s.quickSwapKey == vk) s.quickSwapKey = 0;
+                    if (s.aimKey1 == vk)      s.aimKey1 = 0;
+                    if (s.aimKey2 == vk)      s.aimKey2 = 0;
+                    if (s.alwaysOnKey == vk)  s.alwaysOnKey = 0;
+                }
+                else if (m_listenTarget == &s.swapSlot2)
+                {
+                    if (s.swapSlot1 == vk)    s.swapSlot1 = (prevVal != vk ? prevVal : 0);
+                    if (s.quickSwapKey == vk) s.quickSwapKey = 0;
+                    if (s.aimKey1 == vk)      s.aimKey1 = 0;
+                    if (s.aimKey2 == vk)      s.aimKey2 = 0;
+                    if (s.alwaysOnKey == vk)  s.alwaysOnKey = 0;
                 }
             }
             stopListen();
@@ -1649,6 +1746,12 @@ Menu::Action Menu::Render(AimSettings& s,
     const float clear[4] = { 0.020f, 0.016f, 0.020f, 1.0f };
     m_ctx->ClearRenderTargetView(m_rtv, clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    m_swap->Present(0, 0);
+    HRESULT hr = m_swap->Present(0, 0);
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+    {
+        if (ImGui::GetCurrentContext() != nullptr && m_device)
+            ImGui_ImplDX11_Shutdown();
+        ReleaseDeviceResources();
+    }
     return action;
 }

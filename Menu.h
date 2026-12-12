@@ -26,7 +26,7 @@ public:
     Menu();
     ~Menu();
 
-    bool Create(HINSTANCE hInst, int screenW, int screenH);
+    bool Create(HINSTANCE hInst, const RECT& screenRect);
 
     void Destroy();
     void Toggle(bool grabFocus = false) { SetVisible(!IsVisible(), grabFocus); }
@@ -48,6 +48,8 @@ private:
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     bool CreateDeviceAndSwapChain();
     bool CreateEyeResources();
+    void ReleaseDeviceResources();
+    bool RecreateDevice();
     void UpdateEye(float dt, const RuntimeInfo& info);
     void SetStyle();
     void KeyBindTag(const char* id, int* key, bool allowClear, AimSettings& s);
@@ -70,6 +72,7 @@ private:
 
     int m_w = 720, m_h = 584;
 
+    ULONGLONG m_lastRetryMs      = 0;
     bool  m_listening        = false;
     int*  m_listenTarget     = nullptr;
     bool  m_listenActive     = false;

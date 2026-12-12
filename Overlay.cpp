@@ -146,6 +146,24 @@ bool Overlay::InitDirect2D()
     if (FAILED(m_d2dCtx->CreateSolidColorBrush(D2D1_COLOR_F{ 1.f, 1.f, 1.f, 1.f }, &m_brush)))
         return false;
 
+    if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(&m_unitDiamond)))
+    {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(m_unitDiamond->Open(&sink)))
+        {
+            sink->BeginFigure(D2D1_POINT_2F{ 0.f, -1.f }, D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(D2D1_POINT_2F{ 1.f,  0.f });
+            sink->AddLine(D2D1_POINT_2F{ 0.f,  1.f });
+            sink->AddLine(D2D1_POINT_2F{ -1.f, 0.f });
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+        }
+        else
+        {
+            m_unitDiamond.Reset();
+        }
+    }
+
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(m_dwrite.GetAddressOf()))))
         return false;
@@ -172,9 +190,10 @@ bool Overlay::InitDirect2D()
     return true;
 }
 
-void Overlay::Destroy()
+void Overlay::ReleaseDeviceResources()
 {
-    m_textFormat.Reset();
+    m_textFormats.clear();
+    m_unitDiamond.Reset();
     m_brush.Reset();
     m_targetBitmap.Reset();
     if (m_d2dCtx) m_d2dCtx->SetTarget(nullptr);
@@ -188,6 +207,11 @@ void Overlay::Destroy()
     m_swapChain.Reset();
     m_d3dCtx.Reset();
     m_d3dDevice.Reset();
+}
+
+void Overlay::Destroy()
+{
+    ReleaseDeviceResources();
 
     if (m_hwnd)
     {
@@ -198,7 +222,18 @@ void Overlay::Destroy()
 
 void Overlay::BeginDraw()
 {
-    if (!m_d2dCtx) return;
+    if (!m_d2dCtx)
+    {
+        if (!m_hwnd) return;
+        const ULONGLONG now = GetTickCount64();
+        if (now - m_lastRetryMs < 500) return;
+        m_lastRetryMs = now;
+        if (!InitDirect2D())
+        {
+            ReleaseDeviceResources();
+            return;
+        }
+    }
     m_d2dCtx->BeginDraw();
     m_d2dCtx->Clear(D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 0.0f });
 }
@@ -206,8 +241,17 @@ void Overlay::BeginDraw()
 void Overlay::EndDraw()
 {
     if (!m_d2dCtx || !m_swapChain) return;
-    m_d2dCtx->EndDraw();
-    m_swapChain->Present(0, 0);
+    HRESULT hr = m_d2dCtx->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET)
+    {
+        ReleaseDeviceResources();
+        return;
+    }
+    hr = m_swapChain->Present(0, 0);
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+    {
+        ReleaseDeviceResources();
+    }
 }
 
 void Overlay::DrawRect(int x, int y, int w, int h, COLORREF color, int thickness, uint8_t alpha)
@@ -282,41 +326,44 @@ void Overlay::DrawCornerBox(int x, int y, int w, int h, int cornerLen, COLORREF 
 
 void Overlay::DrawDiamond(int cx, int cy, int radius, COLORREF color, bool filled, int thickness, uint8_t alpha)
 {
-    if (!m_d2dCtx || !m_d2dFactory || radius <= 0) return;
+    if (!m_d2dCtx || radius <= 0) return;
 
     const float fx = static_cast<float>(cx);
     const float fy = static_cast<float>(cy);
     const float fr = static_cast<float>(radius);
 
-    ComPtr<ID2D1PathGeometry> path;
-    if (FAILED(m_d2dFactory->CreatePathGeometry(&path)))
-        return;
-
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(path->Open(&sink)))
-        return;
-
-    sink->BeginFigure(D2D1_POINT_2F{ fx, fy - fr }, filled ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW);
-    sink->AddLine(D2D1_POINT_2F{ fx + fr, fy });
-    sink->AddLine(D2D1_POINT_2F{ fx, fy + fr });
-    sink->AddLine(D2D1_POINT_2F{ fx - fr, fy });
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    sink->Close();
-
     m_brush->SetColor(ToD2D(color, alpha));
-    if (filled)
-        m_d2dCtx->FillGeometry(path.Get(), m_brush.Get());
+    if (filled && m_unitDiamond)
+    {
+        const D2D1_MATRIX_3X2_F xform = { fr, 0.f, 0.f, fr, fx, fy };
+        const D2D1_MATRIX_3X2_F ident = { 1.f, 0.f, 0.f, 1.f, 0.f, 0.f };
+        m_d2dCtx->SetTransform(xform);
+        m_d2dCtx->FillGeometry(m_unitDiamond.Get(), m_brush.Get());
+        m_d2dCtx->SetTransform(ident);
+    }
     else
-        m_d2dCtx->DrawGeometry(path.Get(), m_brush.Get(), static_cast<float>(std::max(1, thickness)));
+    {
+        const float t = static_cast<float>(std::max(1, thickness));
+        const D2D1_POINT_2F top{ fx, fy - fr };
+        const D2D1_POINT_2F rgt{ fx + fr, fy };
+        const D2D1_POINT_2F bot{ fx, fy + fr };
+        const D2D1_POINT_2F lft{ fx - fr, fy };
+        m_d2dCtx->DrawLine(top, rgt, m_brush.Get(), t);
+        m_d2dCtx->DrawLine(rgt, bot, m_brush.Get(), t);
+        m_d2dCtx->DrawLine(bot, lft, m_brush.Get(), t);
+        m_d2dCtx->DrawLine(lft, top, m_brush.Get(), t);
+    }
 }
 
 void Overlay::DrawText(int x, int y, const wchar_t* text, int height, COLORREF color, bool bold, uint8_t alpha, bool mono)
 {
     if (!m_d2dCtx || !m_dwrite || !text) return;
 
-    if (!m_textFormat || m_txtH != height || m_txtBold != bold || m_txtMono != mono)
+    const uint32_t key = (static_cast<uint32_t>(std::max(1, height)) << 2) |
+                         (bold ? 2u : 0u) | (mono ? 1u : 0u);
+    auto& fmt = m_textFormats[key];
+    if (!fmt)
     {
-        m_textFormat.Reset();
         m_dwrite->CreateTextFormat(
             mono ? L"Consolas" : L"Segoe UI",
             nullptr,
@@ -325,12 +372,9 @@ void Overlay::DrawText(int x, int y, const wchar_t* text, int height, COLORREF c
             DWRITE_FONT_STRETCH_NORMAL,
             static_cast<float>(height) * (mono ? 0.86f : 0.90f),
             L"",
-            &m_textFormat);
-        m_txtH    = height;
-        m_txtBold = bold;
-        m_txtMono = mono;
+            &fmt);
     }
-    if (!m_textFormat) return;
+    if (!fmt) return;
 
     const size_t len = wcslen(text);
     // Тонкая чёрная тень 1px для идеальной читаемости на светлых картах в стиле OCULUS
@@ -340,7 +384,7 @@ void Overlay::DrawText(int x, int y, const wchar_t* text, int height, COLORREF c
     m_d2dCtx->DrawText(
         text,
         static_cast<UINT32>(len),
-        m_textFormat.Get(),
+        fmt.Get(),
         D2D1_RECT_F{
             static_cast<float>(x + 1),
             static_cast<float>(y + 1),
@@ -353,7 +397,7 @@ void Overlay::DrawText(int x, int y, const wchar_t* text, int height, COLORREF c
     m_d2dCtx->DrawText(
         text,
         static_cast<UINT32>(len),
-        m_textFormat.Get(),
+        fmt.Get(),
         D2D1_RECT_F{
             static_cast<float>(x),
             static_cast<float>(y),

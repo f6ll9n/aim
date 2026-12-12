@@ -140,6 +140,9 @@ namespace
         bool  closingCancel = false;
         bool  inputActive   = false;
         bool  enterPressed  = false;
+        std::string cachedModelQuery;
+        bool  cachedModelFound = false;
+        ULONGLONG lastModelCheckMs = 0;
     };
 
     LRESULT CALLBACK LoaderWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -761,9 +764,16 @@ bool Loader::Run(HINSTANCE hInst,
         ImGui::TextColored(ImVec4(0.62f, 0.60f, 0.62f, 1.0f), "ONNX MODEL");
         if (app.fontMono) ImGui::PopFont();
 
-        // Model existence badge
-        std::wstring curModelW = Utf8ToWide(app.onnxBuf);
-        bool modelFound = FileExistsW(ResolveOnnxPath(curModelW.empty() ? L"best.onnx" : curModelW));
+        // Model existence badge (кэшируем проверку диска: при изменении строки или раз в 500 мс)
+        const ULONGLONG nowCheckMs = GetTickCount64();
+        if (app.cachedModelQuery != app.onnxBuf || (nowCheckMs - app.lastModelCheckMs) >= 500)
+        {
+            app.cachedModelQuery = app.onnxBuf;
+            app.lastModelCheckMs = nowCheckMs;
+            std::wstring curModelW = Utf8ToWide(app.cachedModelQuery);
+            app.cachedModelFound = FileExistsW(ResolveOnnxPath(curModelW.empty() ? L"best.onnx" : curModelW));
+        }
+        bool modelFound = app.cachedModelFound;
         {
             const char* stLbl = modelFound ? "[FOUND]" : "[MISSING]";
             ImU32 stCol = modelFound ? IM_COL32(210, 206, 210, 220) : IM_COL32(255, 28, 50, 255);

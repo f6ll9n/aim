@@ -1,6 +1,7 @@
 #pragma once
 #include <Windows.h>
 #include <cstdint>
+#include <unordered_map>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #pragma push_macro("DrawText")
@@ -42,11 +43,13 @@ public:
 private:
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     bool InitDirect2D();
+    void ReleaseDeviceResources();
 
     HINSTANCE m_hInst  = nullptr;
     HWND      m_hwnd   = nullptr;
     int       m_width  = 0;
     int       m_height = 0;
+    ULONGLONG m_lastRetryMs = 0;
 
     Microsoft::WRL::ComPtr<ID3D11Device>           m_d3dDevice;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext>    m_d3dCtx;
@@ -57,12 +60,10 @@ private:
     Microsoft::WRL::ComPtr<ID2D1DeviceContext>     m_d2dCtx;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1>           m_targetBitmap;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>   m_brush;
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry>      m_unitDiamond;
 
     Microsoft::WRL::ComPtr<IDWriteFactory>         m_dwrite;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat>      m_textFormat;
-    int                                            m_txtH    = 0;
-    bool                                           m_txtBold = false;
-    bool                                           m_txtMono = true;
+    std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> m_textFormats;
 
     Microsoft::WRL::ComPtr<IDCompositionDevice>    m_dcompDevice;
     Microsoft::WRL::ComPtr<IDCompositionTarget>    m_dcompTarget;

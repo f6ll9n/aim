@@ -40,6 +40,12 @@ struct AimSettings
     int aimKey2     = VK_LMENU;     // доп (Left Alt, зажать)
     int alwaysOnKey = VK_XBUTTON1;  // боковая кнопка мыши (X1 / Mouse4) — тумблер Always On
 
+    // --- быстрый свап 2 ганов ---
+    bool quickSwapEnabled = true;  // переключение двух слотов оружия одной клавишей
+    int  quickSwapKey     = 'Q';   // кнопка свапа (по умолч. Q)
+    int  swapSlot1        = '5';   // первый ган (по умолч. 5)
+    int  swapSlot2        = '6';   // второй ган (по умолч. 6)
+
     // границы ползунков
     static constexpr float HD_MIN = 0.00f, HD_MAX = 0.50f;
     static constexpr float HC_MIN = 0.05f, HC_MAX = 0.95f;

@@ -58,6 +58,7 @@ struct SharedAimParams
     std::atomic<int>   detMaxFps   { 120   };
     std::atomic<int>   aimKey1     { VK_LBUTTON  };
     std::atomic<int>   aimKey2     { VK_LMENU    };
+    std::atomic<bool>  showHeadBoxes { true      };
     std::atomic<bool>  menuVisible { false };
 };
 
@@ -134,6 +135,7 @@ static void SyncParamsFromSettings(const AimSettings& s, bool menuVisible)
     gParams.detMaxFps.store(s.detMaxFps,     std::memory_order_relaxed);
     gParams.aimKey1.store(s.aimKey1,         std::memory_order_relaxed);
     gParams.aimKey2.store(s.aimKey2,         std::memory_order_relaxed);
+    gParams.showHeadBoxes.store(s.showHeadBoxes, std::memory_order_relaxed);
     gParams.menuVisible.store(menuVisible,   std::memory_order_relaxed);
 }
 
@@ -166,8 +168,7 @@ static void LoadConfig(AimSettings& s)
         *eq = '\0';
         const char* key = line;
         char* val = eq + 1;
-        char* nl = strchr(val, '\n');
-        if (nl) *nl = '\0';
+        val[strcspn(val, "\r\n")] = '\0';
         if      (!strcmp(key, "aimEnabled"))    s.aimEnabled    = atoi(val) != 0;
         else if (!strcmp(key, "stickyLock"))    s.stickyLock    = atoi(val) != 0;
         else if (!strcmp(key, "headMode"))      s.headMode      = std::clamp(atoi(val), 0, 2);
@@ -187,26 +188,54 @@ static void LoadConfig(AimSettings& s)
         else if (!strcmp(key, "showLine"))      s.showLine      = atoi(val) != 0;
         else if (!strcmp(key, "showLog"))       s.showLog       = atoi(val) != 0;
         else if (!strcmp(key, "showFov"))       s.showFov       = atoi(val) != 0;
-        else if (!strcmp(key, "aimKey1"))       s.aimKey1       = SanitizeBindKey(atoi(val));
-        else if (!strcmp(key, "aimKey2"))       s.aimKey2       = SanitizeBindKey(atoi(val));
-        else if (!strcmp(key, "alwaysOnKey"))   s.alwaysOnKey   = SanitizeBindKey(atoi(val));
-        else if (!strcmp(key, "conf"))          gParams.confThresh.store(std::clamp((float)atof(val), 0.05f, 0.95f));
-        else if (!strcmp(key, "iou"))           gParams.iouThresh.store(std::clamp((float)atof(val),  0.10f, 0.85f));
+        else if (!strcmp(key, "aimKey1"))          s.aimKey1          = SanitizeBindKey(atoi(val));
+        else if (!strcmp(key, "aimKey2"))          s.aimKey2          = SanitizeBindKey(atoi(val));
+        else if (!strcmp(key, "alwaysOnKey"))      s.alwaysOnKey      = SanitizeBindKey(atoi(val));
+        else if (!strcmp(key, "quickSwapEnabled")) s.quickSwapEnabled = atoi(val) != 0;
+        else if (!strcmp(key, "quickSwapKey"))     s.quickSwapKey     = SanitizeBindKey(atoi(val));
+        else if (!strcmp(key, "swapSlot1"))        s.swapSlot1        = SanitizeBindKey(atoi(val));
+        else if (!strcmp(key, "swapSlot2"))        s.swapSlot2        = SanitizeBindKey(atoi(val));
+        else if (!strcmp(key, "conf"))             gParams.confThresh.store(std::clamp((float)atof(val), 0.05f, 0.95f));
+        else if (!strcmp(key, "iou"))              gParams.iouThresh.store(std::clamp((float)atof(val),  0.10f, 0.85f));
     }
     fclose(f);
 
     // Защита от битых/дублирующихся биндов из старых конфигов и безопасный старт без автотяги мыши.
-    s.alwaysOn    = false;
-    s.aimKey1     = SanitizeBindKey(s.aimKey1);
-    s.aimKey2     = SanitizeBindKey(s.aimKey2);
-    s.alwaysOnKey = SanitizeBindKey(s.alwaysOnKey);
+    s.alwaysOn     = false;
+    s.aimKey1      = SanitizeBindKey(s.aimKey1);
+    s.aimKey2      = SanitizeBindKey(s.aimKey2);
+    s.alwaysOnKey  = SanitizeBindKey(s.alwaysOnKey);
+    s.quickSwapKey = SanitizeBindKey(s.quickSwapKey);
+    s.swapSlot1    = SanitizeBindKey(s.swapSlot1);
+    s.swapSlot2    = SanitizeBindKey(s.swapSlot2);
     if (s.alwaysOnKey > 0)
     {
-        if (s.aimKey1 == s.alwaysOnKey) s.aimKey1 = 0;
-        if (s.aimKey2 == s.alwaysOnKey) s.aimKey2 = 0;
+        if (s.aimKey1 == s.alwaysOnKey)      s.aimKey1 = 0;
+        if (s.aimKey2 == s.alwaysOnKey)      s.aimKey2 = 0;
+        if (s.quickSwapKey == s.alwaysOnKey) s.quickSwapKey = 0;
+        if (s.swapSlot1 == s.alwaysOnKey)    s.swapSlot1 = 0;
+        if (s.swapSlot2 == s.alwaysOnKey)    s.swapSlot2 = 0;
     }
-    if (s.aimKey1 > 0 && s.aimKey2 == s.aimKey1)
-        s.aimKey2 = 0;
+    if (s.aimKey1 > 0)
+    {
+        if (s.aimKey2 == s.aimKey1)   s.aimKey2 = 0;
+        if (s.swapSlot1 == s.aimKey1) s.swapSlot1 = 0;
+        if (s.swapSlot2 == s.aimKey1) s.swapSlot2 = 0;
+    }
+    if (s.aimKey2 > 0)
+    {
+        if (s.swapSlot1 == s.aimKey2) s.swapSlot1 = 0;
+        if (s.swapSlot2 == s.aimKey2) s.swapSlot2 = 0;
+    }
+    if (s.quickSwapKey > 0)
+    {
+        if (s.quickSwapKey == s.aimKey1 || s.quickSwapKey == s.aimKey2)
+            s.quickSwapKey = 0;
+        if (s.swapSlot1 == s.quickSwapKey) s.swapSlot1 = 0;
+        if (s.swapSlot2 == s.quickSwapKey) s.swapSlot2 = 0;
+    }
+    if (s.swapSlot1 > 0 && s.swapSlot2 == s.swapSlot1)
+        s.swapSlot2 = 0;
 }
 
 static void SaveConfig(const AimSettings& s)
@@ -214,30 +243,34 @@ static void SaveConfig(const AimSettings& s)
     std::string path = ConfigPath();
     FILE* f = nullptr;
     if (fopen_s(&f, path.c_str(), "w") != 0 || !f) return;
-    fprintf(f, "aimEnabled=%d\n",      s.aimEnabled ? 1 : 0);
-    fprintf(f, "stickyLock=%d\n",      s.stickyLock ? 1 : 0);
-    fprintf(f, "headMode=%d\n",        s.headMode);
-    fprintf(f, "headFrac=%.3f\n",      s.headFrac);
-    fprintf(f, "headConf=%.3f\n",      s.headConf);
-    fprintf(f, "smoothness=%.3f\n",    s.smoothness);
-    fprintf(f, "aimStrength=%.3f\n",   s.aimStrength);
-    fprintf(f, "aimDeadzone=%.1f\n",   s.aimDeadzone);
-    fprintf(f, "aimMaxStep=%.1f\n",    s.aimMaxStep);
-    fprintf(f, "aimFov=%d\n",          s.aimFov);
-    fprintf(f, "detMaxFps=%d\n",       s.detMaxFps);
-    fprintf(f, "uiMaxFps=%d\n",        s.uiMaxFps);
-    fprintf(f, "grabFocus=%d\n",       s.grabFocus ? 1 : 0);
-    fprintf(f, "showCrosshair=%d\n",   s.showCrosshair ? 1 : 0);
-    fprintf(f, "showBoxes=%d\n",       s.showBoxes ? 1 : 0);
-    fprintf(f, "showHeadBoxes=%d\n",   s.showHeadBoxes ? 1 : 0);
-    fprintf(f, "showLine=%d\n",        s.showLine ? 1 : 0);
-    fprintf(f, "showLog=%d\n",         s.showLog ? 1 : 0);
-    fprintf(f, "showFov=%d\n",         s.showFov ? 1 : 0);
-    fprintf(f, "aimKey1=%d\n",         s.aimKey1);
-    fprintf(f, "aimKey2=%d\n",         s.aimKey2);
-    fprintf(f, "alwaysOnKey=%d\n",     s.alwaysOnKey);
-    fprintf(f, "conf=%.3f\n",          gParams.confThresh.load());
-    fprintf(f, "iou=%.3f\n",           gParams.iouThresh.load());
+    fprintf(f, "aimEnabled=%d\n",       s.aimEnabled ? 1 : 0);
+    fprintf(f, "stickyLock=%d\n",       s.stickyLock ? 1 : 0);
+    fprintf(f, "headMode=%d\n",         s.headMode);
+    fprintf(f, "headFrac=%.3f\n",       s.headFrac);
+    fprintf(f, "headConf=%.3f\n",       s.headConf);
+    fprintf(f, "smoothness=%.3f\n",     s.smoothness);
+    fprintf(f, "aimStrength=%.3f\n",    s.aimStrength);
+    fprintf(f, "aimDeadzone=%.1f\n",    s.aimDeadzone);
+    fprintf(f, "aimMaxStep=%.1f\n",     s.aimMaxStep);
+    fprintf(f, "aimFov=%d\n",           s.aimFov);
+    fprintf(f, "detMaxFps=%d\n",        s.detMaxFps);
+    fprintf(f, "uiMaxFps=%d\n",         s.uiMaxFps);
+    fprintf(f, "grabFocus=%d\n",        s.grabFocus ? 1 : 0);
+    fprintf(f, "showCrosshair=%d\n",    s.showCrosshair ? 1 : 0);
+    fprintf(f, "showBoxes=%d\n",        s.showBoxes ? 1 : 0);
+    fprintf(f, "showHeadBoxes=%d\n",    s.showHeadBoxes ? 1 : 0);
+    fprintf(f, "showLine=%d\n",         s.showLine ? 1 : 0);
+    fprintf(f, "showLog=%d\n",          s.showLog ? 1 : 0);
+    fprintf(f, "showFov=%d\n",          s.showFov ? 1 : 0);
+    fprintf(f, "aimKey1=%d\n",          s.aimKey1);
+    fprintf(f, "aimKey2=%d\n",          s.aimKey2);
+    fprintf(f, "alwaysOnKey=%d\n",      s.alwaysOnKey);
+    fprintf(f, "quickSwapEnabled=%d\n", s.quickSwapEnabled ? 1 : 0);
+    fprintf(f, "quickSwapKey=%d\n",     s.quickSwapKey);
+    fprintf(f, "swapSlot1=%d\n",        s.swapSlot1);
+    fprintf(f, "swapSlot2=%d\n",        s.swapSlot2);
+    fprintf(f, "conf=%.3f\n",           gParams.confThresh.load());
+    fprintf(f, "iou=%.3f\n",            gParams.iouThresh.load());
     fclose(f);
 }
 
@@ -283,6 +316,52 @@ static void MoveMouse(int dx, int dy)
     in[0].mi.dy      = dy;
     in[0].mi.dwFlags = MOUSEEVENTF_MOVE;
     SendInput(1, in, sizeof(INPUT));
+}
+
+// Эмуляция нажатия/отпускания клавиши или кнопки мыши со скан-кодом (для надёжного свапа слотов в играх).
+static void SendKeyEvent(int vk, bool keyUp)
+{
+    if (vk <= 0) return;
+
+    auto sendMouseBtn = [&](DWORD downFlag, DWORD upFlag, DWORD data = 0)
+    {
+        INPUT in{};
+        in.type         = INPUT_MOUSE;
+        in.mi.mouseData = data;
+        in.mi.dwFlags   = keyUp ? upFlag : downFlag;
+        SendInput(1, &in, sizeof(INPUT));
+    };
+
+    switch (vk)
+    {
+    case VK_LBUTTON:  sendMouseBtn(MOUSEEVENTF_LEFTDOWN,   MOUSEEVENTF_LEFTUP);   return;
+    case VK_RBUTTON:  sendMouseBtn(MOUSEEVENTF_RIGHTDOWN,  MOUSEEVENTF_RIGHTUP);  return;
+    case VK_MBUTTON:  sendMouseBtn(MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP); return;
+    case VK_XBUTTON1: sendMouseBtn(MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON1); return;
+    case VK_XBUTTON2: sendMouseBtn(MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON2); return;
+    default: break;
+    }
+
+    INPUT in{};
+    in.type     = INPUT_KEYBOARD;
+    UINT scan   = MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC);
+    in.ki.wScan = static_cast<WORD>(scan);
+    in.ki.wVk   = (scan != 0) ? 0 : static_cast<WORD>(vk);
+    DWORD flags = (scan != 0) ? KEYEVENTF_SCANCODE : 0;
+    if (keyUp) flags |= KEYEVENTF_KEYUP;
+
+    switch (vk)
+    {
+    case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END:
+    case VK_PRIOR:  case VK_NEXT:
+    case VK_LEFT:   case VK_UP: case VK_RIGHT: case VK_DOWN:
+    case VK_RMENU:  case VK_RCONTROL: case VK_DIVIDE:
+        flags |= KEYEVENTF_EXTENDEDKEY;
+        break;
+    default: break;
+    }
+    in.ki.dwFlags = flags;
+    SendInput(1, &in, sizeof(INPUT));
 }
 
 // --- трекер: подавление ложных срабатываний временной стабилизацией ---
@@ -476,10 +555,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
     }
 
     // 4) Меню (ImGui + DX11)
-    int screenW = desk.right - desk.left;
-    int screenH = desk.bottom - desk.top;
     Menu menu;
-    if (!menu.Create(hInst, screenW, screenH))
+    if (!menu.Create(hInst, desk))
     {
         Fatal(L"Не удалось создать меню.");
         return 1;
@@ -502,32 +579,42 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
     std::atomic<float> gDetFps{ 0.f };
     std::atomic<float> gInfMs { 0.f };
 
-    // Поток захвата: крутит DDA и делает O(1) swap кадра (не быстрее detMaxFps, чтобы не грузить VRAM->RAM).
+    // Поток захвата: крутит DDA и делает O(1) swap кадра без лишней memcpy.
+    // Лимит DET FPS применяется в infThread, чтобы не было биения фаз двух таймеров.
     std::thread capThread([&]()
     {
-        HANDLE capTimer = CreateWaitableTimerExW(
-            nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         std::vector<uint8_t> stageBuf;
         auto capT = std::chrono::steady_clock::now();
-        auto nextCap = capT;
         int capCnt = 0;
 
         while (running.load(std::memory_order_relaxed))
         {
-            if (cap.Capture())
+            bool gotFrame = false;
+            try
+            {
+                gotFrame = cap.Capture();
+            }
+            catch (...)
+            {
+                Sleep(50);
+                continue;
+            }
+
+            if (gotFrame)
             {
                 const auto capStampTime = std::chrono::steady_clock::now();
                 const auto& f = cap.GetFrame();
-                if (stageBuf.size() != f.sizeBytes)
-                    stageBuf.resize(f.sizeBytes);
-                std::memcpy(stageBuf.data(), f.data, f.sizeBytes);
+                const uint32_t fw     = f.width;
+                const uint32_t fh     = f.height;
+                const size_t   fstr   = f.stride;
+                cap.SwapFrameBuffer(stageBuf);
 
                 {
                     std::lock_guard<std::mutex> lk(fc.mtx);
                     fc.buf.swap(stageBuf);
-                    fc.w       = f.width;
-                    fc.h       = f.height;
-                    fc.stride  = f.stride;
+                    fc.w       = fw;
+                    fc.h       = fh;
+                    fc.stride  = fstr;
                     fc.capTime = capStampTime;
                     ++fc.stamp;
                 }
@@ -542,19 +629,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                     capCnt = 0;
                     capT = now;
                 }
-
-                const int lim = gParams.detMaxFps.load(std::memory_order_relaxed);
-                if (lim < AimSettings::DETFPS_MAX)
-                {
-                    const auto period = std::chrono::microseconds(1'000'000 / std::max(30, lim));
-                    nextCap += period;
-                    if (now - nextCap > period * 2)
-                        nextCap = now;
-                    WaitMicroseconds(capTimer, std::chrono::duration_cast<std::chrono::microseconds>(nextCap - now));
-                }
             }
         }
-        if (capTimer) CloseHandle(capTimer);
         fc.cv.notify_all();
     });
 
@@ -636,15 +712,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
             const int   aimFov      = gParams.aimFov.load(std::memory_order_relaxed);
             const int   key1        = gParams.aimKey1.load(std::memory_order_relaxed);
             const int   key2        = gParams.aimKey2.load(std::memory_order_relaxed);
+            const bool  showHeads   = gParams.showHeadBoxes.load(std::memory_order_relaxed);
             const bool  menuOpen    = gParams.menuVisible.load(std::memory_order_relaxed);
 
-            // Порог детекции для YOLO — минимум из player/head, чтобы headConf работал независимо.
-            const float detConf = (headMode != 2) ? std::min(confThresh, headConf) : confThresh;
+            // Порог детекции для YOLO — минимум из player/head, если головы нужны для аима или ESP.
+            const bool  needHeads   = (headMode != 2) || showHeads;
+            const float detConf     = needHeads ? std::min(confThresh, headConf) : confThresh;
 
             auto t0 = std::chrono::steady_clock::now();
             cv::Mat frame(static_cast<int>(h), static_cast<int>(w), CV_8UC4,
                           priv.data(), stride);
-            auto last = det.Detect(frame, detConf, iouThresh);
+            std::vector<Detection> last;
+            try
+            {
+                last = det.Detect(frame, detConf, iouThresh);
+            }
+            catch (...)
+            {
+                Sleep(50);
+                continue;
+            }
             auto t1 = std::chrono::steady_clock::now();
             infSumMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
 
@@ -655,7 +742,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
             {
                 if (d.classId == 0 && d.confidence >= confThresh)
                     players.push_back(d);
-                else if (d.classId == 1 && d.confidence >= headConf && headMode != 2)
+                else if (d.classId == 1 && d.confidence >= headConf && needHeads)
                     heads.push_back(d);
             }
 
@@ -957,6 +1044,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
     uint64_t lastDetStamp      = 0;
     bool     menuNPrev         = false;
     bool     prevAlwaysKeyDown = false;
+    bool     prevQuickSwapDown = false;
+    bool     prevSlot1Down     = false;
+    bool     prevSlot2Down     = false;
+    bool     swapUseSecond     = false; // false -> на следующем Q жмём слот 2 (6), true -> слот 1 (5)
+    int      swapPendingVk     = 0;
+    std::chrono::steady_clock::time_point swapReleaseAt{};
     bool     prevMenuVis       = menu.IsVisible();
     bool     prevAimActiveUi   = false;
     bool     prevAlwaysOnUi    = s.alwaysOn;
@@ -998,6 +1091,52 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
             SyncParamsFromSettings(s, curMenuVisOpen);
         }
         prevAlwaysKeyDown = rawAlwaysDown || listening || curMenuVisOpen;
+
+        // Быстрый свап двух ганов (например Q -> 5 <-> 6) без блокировки UI-потока.
+        {
+            const auto nowSwap = std::chrono::steady_clock::now();
+            int releasedThisTick = 0;
+            if (swapPendingVk != 0 && nowSwap >= swapReleaseAt)
+            {
+                releasedThisTick = swapPendingVk;
+                SendKeyEvent(swapPendingVk, true);
+                swapPendingVk = 0;
+            }
+
+            const bool qsActive = s.quickSwapEnabled && !curMenuVisOpen && !listening &&
+                                  s.quickSwapKey > 0 && s.swapSlot1 > 0 && s.swapSlot2 > 0;
+            const bool slot1Down = IsBindDown(s.swapSlot1);
+            const bool slot2Down = IsBindDown(s.swapSlot2);
+            const bool qDown     = IsBindDown(s.quickSwapKey);
+
+            // Синхронизируем фазу, если игрок вручную переключился на слот 1 или слот 2.
+            if (qsActive)
+            {
+                if (slot1Down && !prevSlot1Down &&
+                    swapPendingVk != s.swapSlot1 && releasedThisTick != s.swapSlot1)
+                    swapUseSecond = false;
+                if (slot2Down && !prevSlot2Down &&
+                    swapPendingVk != s.swapSlot2 && releasedThisTick != s.swapSlot2)
+                    swapUseSecond = true;
+
+                if (qDown && !prevQuickSwapDown)
+                {
+                    if (swapPendingVk != 0)
+                    {
+                        SendKeyEvent(swapPendingVk, true);
+                        swapPendingVk = 0;
+                    }
+                    const int targetVk = swapUseSecond ? s.swapSlot1 : s.swapSlot2;
+                    swapUseSecond = !swapUseSecond;
+                    SendKeyEvent(targetVk, false);
+                    swapPendingVk = targetVk;
+                    swapReleaseAt = nowSwap + std::chrono::milliseconds(20);
+                }
+            }
+            prevSlot1Down     = slot1Down || listening || curMenuVisOpen;
+            prevSlot2Down     = slot2Down || listening || curMenuVisOpen;
+            prevQuickSwapDown = qDown     || listening || curMenuVisOpen;
+        }
 
         // Если меню только что закрыли (N/Insert или крестик) — автосохранение конфига.
         bool curMenuVis  = menu.IsVisible();
@@ -1301,16 +1440,29 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
         // --- точный frame pacer ---
         {
             const int uiLim = std::clamp(s.uiMaxFps, AimSettings::UIFPS_MIN, AimSettings::UIFPS_MAX);
-            const auto period = std::chrono::microseconds(1'000'000 / uiLim);
-            nextFrame += period;
-            auto now = std::chrono::steady_clock::now();
-            if (now - nextFrame > period * 2)
-                nextFrame = now;
-            WaitMicroseconds(waitTimer, std::chrono::duration_cast<std::chrono::microseconds>(nextFrame - now));
+            if (uiLim < AimSettings::UIFPS_MAX)
+            {
+                const auto period = std::chrono::microseconds(1'000'000 / uiLim);
+                nextFrame += period;
+                auto now = std::chrono::steady_clock::now();
+                if (now - nextFrame > period * 2)
+                    nextFrame = now;
+                WaitMicroseconds(waitTimer, std::chrono::duration_cast<std::chrono::microseconds>(nextFrame - now));
+            }
+            else
+            {
+                nextFrame = std::chrono::steady_clock::now();
+                SwitchToThread();
+            }
         }
     }
 
     if (waitTimer) CloseHandle(waitTimer);
+    if (swapPendingVk != 0)
+    {
+        SendKeyEvent(swapPendingVk, true);
+        swapPendingVk = 0;
+    }
 
     running.store(false);
     fc.cv.notify_all();

@@ -127,40 +127,71 @@ bool ScreenCapture::Capture()
 {
     m_frame = Frame{}; // инвалидируем, чтобы случайно не отдать стейл
 
-    for (;;)
+    if (!m_dup)
     {
-        ComPtr<IDXGIResource> resource;
-        DXGI_OUTDUPL_FRAME_INFO info{};
-
-        HRESULT hr = m_dup->AcquireNextFrame(m_cfg.frameTimeoutMs,
-                                             &info, &resource);
-        if (hr == DXGI_ERROR_WAIT_TIMEOUT)
-            return false;                      // экран не изменился — GPU спит
-
-        if (hr == DXGI_ERROR_ACCESS_LOST)
+        try
         {
-            // Смена разрешения / Win+L / UAC / Ctrl+Alt+Del.
-            DestroyDuplication();
-            Sleep(50);
+            if (!m_device || !m_context)
+                CreateDevice();
             CreateDuplication();
             CreateStaging();
-            continue;
         }
-        Check(hr, "AcquireNextFrame");
-
-        m_frameHeld = true;
-        ReleaseGuard guard{ m_dup.Get(), &m_frameHeld };
-
-        if (info.LastPresentTime.QuadPart == 0)
-            return false;                      // «грязный» буфер, новой картинки нет
-
-        ComPtr<ID3D11Texture2D> frameTex;
-        Check(resource->QueryInterface(__uuidof(ID3D11Texture2D),
-              reinterpret_cast<void**>(frameTex.GetAddressOf())),
-              "QI ID3D11Texture2D");
-
-        return ProcessFrame(frameTex.Get(), info.LastPresentTime.QuadPart);
+        catch (...)
+        {
+            DestroyDuplication();
+            Sleep(50);
+            return false;
+        }
     }
+
+    ComPtr<IDXGIResource> resource;
+    DXGI_OUTDUPL_FRAME_INFO info{};
+
+    HRESULT hr = m_dup->AcquireNextFrame(m_cfg.frameTimeoutMs,
+                                         &info, &resource);
+    if (hr == DXGI_ERROR_WAIT_TIMEOUT)
+        return false;                      // экран не изменился — GPU спит
+
+    if (hr == DXGI_ERROR_ACCESS_LOST ||
+        hr == DXGI_ERROR_DEVICE_REMOVED ||
+        hr == DXGI_ERROR_DEVICE_RESET)
+    {
+        // Смена разрешения / Win+L / UAC / Ctrl+Alt+Del / TDR драйвера.
+        DestroyDuplication();
+        if (hr != DXGI_ERROR_ACCESS_LOST)
+        {
+            m_staging.Reset();
+            m_context.Reset();
+            m_device.Reset();
+        }
+        Sleep(50);
+        try
+        {
+            if (!m_device || !m_context)
+                CreateDevice();
+            CreateDuplication();
+            CreateStaging();
+        }
+        catch (...)
+        {
+            DestroyDuplication();
+        }
+        return false;
+    }
+    Check(hr, "AcquireNextFrame");
+
+    m_frameHeld = true;
+    ReleaseGuard guard{ m_dup.Get(), &m_frameHeld };
+
+    if (info.LastPresentTime.QuadPart == 0)
+        return false;                      // «грязный» буфер, новой картинки нет
+
+    ComPtr<ID3D11Texture2D> frameTex;
+    Check(resource->QueryInterface(__uuidof(ID3D11Texture2D),
+          reinterpret_cast<void**>(frameTex.GetAddressOf())),
+          "QI ID3D11Texture2D");
+
+    return ProcessFrame(frameTex.Get(), info.LastPresentTime.QuadPart);
 }
 
 bool ScreenCapture::ProcessFrame(ID3D11Texture2D* frameTex, INT64 qpc)
@@ -186,6 +217,11 @@ bool ScreenCapture::ProcessFrame(ID3D11Texture2D* frameTex, INT64 qpc)
     m_context->CopySubresourceRegion(m_staging.Get(), 0, 0, 0, 0,
                                      frameTex, 0, &box);
 
+    const UINT ch = m_cfg.convertToBGR ? 3 : 4;
+    const size_t expectedBytes = static_cast<size_t>(m_fovW) * m_fovH * ch;
+    if (m_buffer.size() != expectedBytes)
+        m_buffer.resize(expectedBytes);
+
     // --- Маппинг VRAM -> RAM ---
     D3D11_MAPPED_SUBRESOURCE mapped{};
     Check(m_context->Map(m_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped),
@@ -210,7 +246,6 @@ bool ScreenCapture::ProcessFrame(ID3D11Texture2D* frameTex, INT64 qpc)
 
     m_context->Unmap(m_staging.Get(), 0);
 
-    const UINT ch = m_cfg.convertToBGR ? 3 : 4;
     m_frame.data        = m_buffer.data();
     m_frame.width       = m_fovW;
     m_frame.height      = m_fovH;
@@ -238,7 +273,8 @@ void ScreenCapture::BgraToBgr_SSSE3(const uint8_t* src, size_t srcPitch,
         {
             __m128i px = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + x*4));
             px = _mm_shuffle_epi8(px, mask);
-            if (x + 4 < w)
+            // _mm_storeu_si128 пишет 16 байт, поэтому в строке должно оставаться >= 6 пикселей (18 байт).
+            if (x + 6 <= w)
                 _mm_storeu_si128(reinterpret_cast<__m128i*>(d + x*3), px);
             else
             {
